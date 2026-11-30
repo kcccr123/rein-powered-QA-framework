@@ -1,0 +1,40 @@
+max_concurrent_containers: 4
+output_dir: ../../runs/catacombs
+model_preparation:
+  unity_editor: C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe
+
+nodes:
+  - id: catacombs-holdout
+    type: suite
+    image: qa-catacombs-key-search-local:local
+    agents:
+      - {id: cathedral-ppo, model: ../../models/cathedral-ppo/mean.onnx}
+    episodes_per_trial: 25
+    environments:
+      - id: catacombs-3000
+        scene: Catacombs
+        parameters:
+          <<: &catacombs
+            action_limit: 7200
+            policy_action_std: [0.6868821978569031, 0.716850221157074]
+            stall_memory_actions: 60
+            use_combat_and_loot: true
+            explore_known_floor: true
+            key_objectives: true
+            widen_key_search: true
+            use_gate_anchor: true
+            use_gate_trail: true
+            max_gate_recovery_attempts: 2
+            late_key_search_separation: 5
+            stalled_key_search_policy_action_std: [0.34344109892845154, 0.358425110578537]
+          seed_offset: 3000
+      - {id: catacombs-3025, scene: Catacombs, parameters: {<<: *catacombs, seed_offset: 3025}}
+      - {id: catacombs-3050, scene: Catacombs, parameters: {<<: *catacombs, seed_offset: 3050}}
+      - {id: catacombs-3075, scene: Catacombs, parameters: {<<: *catacombs, seed_offset: 3075}}
+
+  - id: collect
+    type: finalizer
+    image: qa-catacombs-key-search-local:local
+    testing:
+      nodes: [catacombs-holdout]
+      scripts: []

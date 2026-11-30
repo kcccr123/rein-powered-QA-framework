@@ -20,6 +20,7 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
     protected CathedralDoorways Doorways;
     protected abstract QaPlayerController CreateEpisode(int episodeIndex);
     protected abstract void CloseEpisode(string reason);
+    protected virtual void ConfigureNavigator(QaNavigator4 navigator, ModelSensorPackage perception) { }
 
     private QaPlayerController player;
     private CharacterController actor;
@@ -29,6 +30,7 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
     private bool exitVisibleAtSpawn;
     private int firstExitDiscoveryStep;
     private int unguidedActions;
+    private int policyMovementActions, assistedMovementActions;
     private double actionEndsAt;
     private readonly List<MovementSample> movement = new();
     private MovementSample? pendingMovement;
@@ -76,13 +78,14 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
             navigator.VisiblePassage = (target, exploring) => Doorways.VisiblePassage(sensors, actor.transform.position, target, exploring);
         else if (PastVisibleDoors) navigator.VisibleDoorwayTarget = () => Doorways.VisibleTarget(sensors, actor.transform.position);
         if (!ExpireAfterExhaustion) navigator.StallMemoryActions = StallMemoryActions;
+        ConfigureNavigator(navigator, sensors);
         if (TraceNavigation)
         {
             trace = new DungeonNavigationTrace(Seed, navigator);
             actor.gameObject.AddComponent<DungeonNavigationContacts>().Trace = trace;
         }
         navigator.Advance(sensors, actor, false);
-        unguidedActions = 0;
+        unguidedActions = policyMovementActions = assistedMovementActions = 0;
         movement.Clear();
         pendingMovement = null;
     }
@@ -108,10 +111,15 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
         if (navigator.SteeringDoor || navigator.AssistingWaypoint)
         {
             collectedLoot = CollectBlockingLoot && player.TryCollectLootInReach(navigator.WaypointLoot);
-            if (!collectedLoot) command = navigator.GeometricMovement();
+            if (!collectedLoot)
+            {
+                command = navigator.GeometricMovement();
+                assistedMovementActions++;
+            }
         }
         else if (navigator.HasWaypoint)
         {
+            policyMovementActions++;
             command = QaLocalMovementPolicyMapping.Decode(action);
             if (policyRandom != null)
             {
@@ -200,6 +208,7 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
                 exit_discovered = firstExitDiscoveryStep >= 0,
                 first_exit_discovery_step = firstExitDiscoveryStep,
                 exit_visible_at_spawn = exitVisibleAtSpawn, unguided_actions = unguidedActions,
+                policy_movement_actions = policyMovementActions, assisted_movement_actions = assistedMovementActions,
                 stuck_events = metrics.StuckEvents, waypoint_arrivals = navigator.WaypointArrivals,
                 enemies_killed = metrics.EnemiesKilled, damage_taken = metrics.DamageTaken, loot_collected = metrics.PowerupsUsed,
                 coverage_searches = navigator.CoverageSearches,
@@ -245,6 +254,7 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
         public bool reached_exit, exit_discovered, exit_visible_at_spawn;
         public string end_reason;
         public int unguided_actions, stuck_events, waypoint_arrivals;
+        public int policy_movement_actions, assisted_movement_actions;
         public int enemies_killed, loot_collected;
         public int coverage_searches;
         public float damage_taken;

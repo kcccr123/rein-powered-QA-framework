@@ -2,7 +2,8 @@
 param(
     [string] $Game = (Join-Path $PSScriptRoot '../../../kawaii-power-little-adventure'),
     [string] $Unity = 'C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe',
-    [switch] $Training
+    [switch] $Training,
+    [switch] $PrepareOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +66,7 @@ foreach ($file in 'ModelSensorGrid.cs', 'ModelSensorPackage.cs', 'QaNavigator4.c
 }
 Copy-Item -Path "$sample/Assets/Settings/AppUISettings.asset*" -Destination "$assets/Settings" -Force
 Copy-Item -Path "$sample/Assets/Editor/CpuSampleShaders.cs*" -Destination "$assets/BuildSupport/Editor" -Force
+if ($PrepareOnly) { return }
 
 $method = 'BuildDungeonTrials.Build'
 $log = Join-Path $build 'unity-build.log'
