@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 from pathlib import Path, PurePosixPath
 import re
 
@@ -243,7 +244,9 @@ def load_dag(path: Path) -> DAGConfig:
         raise ValueError("invalid model_preparation settings")
     editor = None
     if any(node.type == "suite" for node in nodes):
-        editor = host_path(text(preparation.get("unity_editor"), "model_preparation.unity_editor"))
+        # QA_UNITY_EDITOR lets one machine reuse suites that name another OS's Editor.
+        configured = os.environ.get("QA_UNITY_EDITOR") or preparation.get("unity_editor")
+        editor = host_path(text(configured, "model_preparation.unity_editor"))
         if not editor.is_file():
             raise ValueError("model_preparation.unity_editor must name an existing executable")
     timeout = positive_int(preparation.get("timeout_seconds", 600), "model_preparation.timeout_seconds")
