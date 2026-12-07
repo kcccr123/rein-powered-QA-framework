@@ -13,29 +13,12 @@ import tempfile
 import time
 
 from qa_framework.platform.config import DAGConfig
+from qa_framework.platform.paths import extended_length
 from qa_framework.platform.trial import stop_player
 
 
 class PreparationError(RuntimeError):
     """A dependent suite cannot start when model preparation fails."""
-
-
-def removal_target(project: Path) -> str:
-    """Address a directory for deletion without the Win32 MAX_PATH limit.
-
-    The Editor populates Library/PackageCache, whose deepest paths exceed 260
-    characters. Win32 rejects those as ERROR_PATH_NOT_FOUND unless the path
-    carries the extended-length prefix, and a child path inherits the prefix
-    from the root rmtree walks.
-    """
-    if os.name != "nt":
-        return str(project)
-    resolved = os.path.abspath(str(project))
-    if resolved.startswith("\\\\?\\"):
-        return resolved
-    if resolved.startswith("\\\\"):
-        return "\\\\?\\UNC\\" + resolved.lstrip("\\")
-    return "\\\\?\\" + resolved
 
 
 @contextmanager
@@ -44,7 +27,8 @@ def conversion_project():
     try:
         yield project
     finally:
-        target = removal_target(project)
+        # The Editor's Library/PackageCache holds paths deeper than 260 characters.
+        target = extended_length(project)
         # Windows can retain the Editor's directory handle briefly after process exit.
         for attempt in range(50):
             try:

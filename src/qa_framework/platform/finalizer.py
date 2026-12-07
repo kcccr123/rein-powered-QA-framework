@@ -15,6 +15,7 @@ import traceback
 from typing import TextIO
 
 from qa_framework import UnitReport
+from qa_framework.platform.paths import extended_length
 from qa_framework.schema.json_data import copy_json_object
 
 
@@ -124,6 +125,8 @@ def collect_dataset(directory: Path, groups: dict[str, list[Path]]) -> dict:
         for kind, sources in groups.items():
             summaries[kind] = []
             for source in sources:
+                # Trial outputs sit under run, node and trial IDs and can pass 260 characters.
+                source = Path(extended_length(source))
                 manifest = read_object(source / "manifest.json")
                 details = training_records(source, manifest, runs, metrics) if kind == "training" else suite_records(source, manifest, episodes)
                 summaries[kind].append({"node_id": manifest["node_id"], "status": manifest["status"],
