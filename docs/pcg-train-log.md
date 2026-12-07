@@ -121,3 +121,123 @@ are distorted by the frame-cap issue below.
   bytes, the converter source, the inference package version and the Editor path.
 - **Damage was always 0.** See the enemy check above; the reward leaves damage, deaths and loot out until the
   combat-skill tests pass.
+
+## 2026-12-07: Preliminary 10-update run (`runs/pcg/1207-131258`)
+
+Fixed image, game `156f0f3`, framework `2b74cfa`; 96 levels per update, PPO settings as in `pcg-catacombs.yaml`.
+
+| Update | Mean reward | Clear rate | Time fit | Median clear steps | Generation failures |
+|---|---|---|---|---|---|
+| 1 | 1.632 | 0.94 | 0.46 | 1476 | 1 |
+| 2 | 1.628 | 0.96 | 0.42 | 1395 | 0 |
+| 3 | 1.640 | 0.97 | 0.44 | 1355 | 1 |
+| 4 | 1.611 | 0.96 | 0.41 | 1800 | 0 |
+| 5 | 1.708 | 0.95 | 0.53 | 1568 | 1 |
+| 6 | 1.755 | 0.95 | 0.56 | 1618 | 0 |
+| 7 | 1.593 | 0.93 | 0.42 | 1506 | 0 |
+| 8 | 1.618 | 0.93 | 0.45 | 1791 | 0 |
+| 9 | 1.571 | 0.93 | 0.40 | 1357 | 0 |
+| 10 | 1.626 | 0.92 | 0.47 | 1444 | 0 |
+
+No learning. The rise at updates 5-6 reverted. One level's reward has a standard deviation of 0.55, so a 96-level
+mean is only good to about +/-0.06 (1 SE): every update is within noise of the first. Action means stayed within
++/-0.25 of zero and the spread stayed near 0.55; the policy wandered rather than converged.
+
+Across all 960 levels the actions explain 1% of reward variance in a linear fit. Grid width and height do move level
+length (correlation with log steps +0.30 and +0.25), but reward barely depends on them, because the pacing band
+rewards a middle length and today's levels already sit near it (median about 1500 against a 1700 target). Most
+reward variance comes from the seed and the agent, not the settings.
+
+Before longer runs, measure how much the seed alone varies the steps: play the zero action on 30 or more seeds. If
+that spread already covers the band, pacing per level is mostly out of the generator's control and the reward needs
+to score settings over several seeds, or the band needs a target the current levels miss.
+
+## 2026-12-07: Seed spread vs settings (`runs/pcg/seeds-1207-140639`)
+
+The same 32 seeds played with three settings: zero action, smallest grid (grid actions -1) and largest grid (+1).
+
+| Settings | Clears | Clear steps p10-p90 | Median | Clears in 1400-2000 | Mean reward |
+|---|---|---|---|---|---|
+| Small grid | 29 (2 `invalid_key_layout`, 1 timeout) | 158-1421 | 404 | 7% | 1.17 |
+| Zero action | 30 (2 timeouts) | 529-2647 | 1629 | 27% | 1.74 |
+| Large grid | 30 (2 timeouts) | 1289-4294 | 2702 | 27% | 1.59 |
+
+- **The seed spread is wide.** At fixed settings the middle 80% of clears span roughly 5x in steps, and only 27% land
+  in the full-credit band. One level says little about whether its settings were good.
+- **The settings still matter.** Grid size moves the median from about 400 to 1600 to 2700 steps; on the same seed the
+  large grid was longer than the zero action on 75% of seeds. Averaged over 32 seeds the three are clearly apart.
+- **The zero action is already the best of the three for this reward.** Its median sits next to the 1700 target.
+  The 10-update run had nothing better nearby to find, and single-seed scoring could not resolve the small
+  differences it explored. The loop works; the objective was already met by the current levels.
+
+## Decisions (2026-12-07)
+
+1. **Condition the PCG model on the player.** A fixed pacing target gives nothing to learn. The model's input becomes
+   a player state computed from that player's recent rounds; the output stays the 8 level settings. Levels shift as
+   the state shifts.
+2. **Per-level reward first (option B).** Each level is scored on its own against what suits that player
+   (`gamma` 0); the history only shapes the input. Whole-session reward (option A: one episode per session, `gamma`
+   near 1, so the model can plan, e.g. an easy level before a hard one) comes later. It needs a reward that depends
+   on the future (skill growth, not quitting) and far more data, and starts from option B's weights.
+3. **Persistent simulated players, one round per update.** A population of players (e.g. 96), each with a profile,
+   a history and a state. Each update plays every player's next level in parallel, then updates their states.
+4. **Player state from measures that describe the player, not the level.** Raw completion time partly reflects the
+   level the model chose, which risks a feedback loop (big level, slow time, judged a slow player, small level, ...).
+   Prefer steps per room or per explored tile, clear rate, keys per level, damage per enemy encounter, or time
+   relative to a reference time on the same level.
+5. **Score settings on several seeds** (e.g. 4 per setting) so that seed luck averages out.
+
+## Next work
+
+1. **Player types from one QA model.** Expose skill settings in the trial (reaction delay or attack probability for
+   combat, movement noise via `policy_action_std`, possibly a speed or decision-delay factor) instead of training
+   separate agents. Check they give clearly different players on fixed levels, the way grid size gave clearly
+   different lengths. This includes test 1 of the combat plan above.
+2. **Player state logic** in the driver: a deterministic summary of each player's last N rounds (decision 4).
+3. **Players that change over a session.** The frozen QA agent never improves, so a player's state only drifts with
+   noise. Schedule skill changes (e.g. combat skill rising every few rounds) so the model sees players who improve
+   or struggle.
+4. **Driver changes:** persistent players, the state as the observation, per-player reward, several seeds per
+   setting.
+5. **Open: the per-player reward.** What a good level for a player means still needs choosing, e.g. completion time
+   in a band relative to that player's own pace, a target clear rate, or some damage without death.
+
+## 2026-12-07: Player skill settings (next work, step 1)
+
+Each candidate can now carry a `player` profile; leaving it out gives today's agent. Code:
+`Assets/Trials/DungeonNavigationTrial.cs` (hooks `AttackThisStep()` and `MoveSpeedScale`, defaults unchanged for
+every trial) and `fixtures/catacombs/CatacombsTrial.cs` (reads the profile per level, records it as `player_id`,
+`player_reaction_seconds`, `player_move_speed_scale` and `attacks_withheld`).
+
+- `reaction_seconds`: attack only once an enemy has stayed within 2 units (the player's reach) for this long.
+- `move_speed_scale`: fraction of full speed, applied after normalizing the move so diagonals slow equally.
+
+Both sweeps played 12 profiles on the same 8 zero-action levels (seeds 1500000-1500007).
+
+**Movement noise was tried first and dropped** (`runs/pcg/players-1207-154945`). Scaling the QA model's sampling
+noise by 0.5, 1 or 2 changed each level's steps a lot but in no consistent direction (x0.5 was faster on half the
+levels, slower on the other half): it reshuffles the path rather than making a worse player.
+
+**Reaction delay x speed** (`runs/pcg/players-1207-160421`):
+
+| Profile | Median clear steps | Steps per room | Mean damage | Levels with damage | Deaths / timeouts |
+|---|---|---|---|---|---|
+| reaction 0, speed 1 (today) | 1013 | 55 | 0.0 | 0% | 0 / 0 |
+| reaction 0, speed 0.75 | 1377 | 75 | 0.3 | 12% | 0 / 0 |
+| reaction 0, speed 0.5 | 1664 | 98 | 0.1 | 12% | 0 / 1 |
+| reaction 0.3, speed 1 | 1013 | 55 | 0.5 | 38% | 0 / 0 |
+| reaction 0.6, speed 1 | 1013 | 55 | 3.9 | 88% | 0 / 0 |
+| reaction 1.0, speed 1 | 1013 | 55 | 4.6 | 88% | 0 / 0 |
+| reaction 1.0, speed 0.75 | 1096 | 58 | 6.9 | 100% | 2 / 0 |
+
+- **The two settings are close to independent axes.** Speed sets pace (median 1013 to 1377 to 1664 steps; slower
+  on 6 of 8 levels at 0.75 and 7 of 8 at 0.5) and barely changes damage. Reaction sets damage (about 0, 0.5, 4, 5-7)
+  and never changes time: on a given level the steps are identical at every reaction delay, because enemies do not
+  slow the player.
+- The defaults reproduce today's agent exactly (same per-level steps as the noise sweep's default profile).
+- Speed is not a clean 1/speed scaling: steps per room rose 1.8x at half speed, and single levels still swing (seed
+  1500007: 2097, 5446, 2774 steps at speed 1, 0.75, 0.5). One timeout at speed 0.5 (seed 1500005), none at 1.
+- Deaths stay rare (2 of 96, both at reaction 1.0): health 10 against 3-8 damage on most levels. A death axis needs
+  harsher players or levels.
+- The combat result settles test 1 of the combat plan: the zero damage earlier came from a perfect reflex fighter.
+  Damage now varies with the player; whether it varies with the enemy settings (test 2) is still open.
