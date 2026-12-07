@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # macOS/Linux counterpart of build.ps1: builds the Linux trial Player and its Docker image.
-#   ./build.sh [--training] [--prepare-only] [--game PATH] [--unity PATH]
+#   ./build.sh [--training] [--prepare-only] [--game PATH] [--unity PATH] [--navigation-revision REV]
 # The Editor defaults to $QA_UNITY_EDITOR, then Unity Hub's 6000.3.4f1 install.
 set -euo pipefail
 
@@ -15,6 +15,7 @@ while (($#)); do
         --prepare-only) prepare_only=1 ;;
         --game) game="$2"; shift ;;
         --unity) unity="$2"; shift ;;
+        --navigation-revision) navigation_revision="$2"; shift ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -28,6 +29,8 @@ build="$here/Build"
 game_revision='2d4336881f9de9ed5bf4b8d182378a36ed805452'
 cathedral_revision='4d97815fff9509e4c540a30066846d2f2af608fa'
 caves_revision='c17f1cbe47d290a03786a6a66cdd084e020fe7ec'
+# Last training-branch commit before origin/main was merged in.
+navigation_revision="${navigation_revision:-b734bf8d0bbc0db6460dcffdedbb56d3f3569ec5}"
 [[ -x "$unity" ]] || { echo "Missing Unity Editor: $unity" >&2; exit 1; }
 
 expand_game_sources() {
@@ -68,10 +71,12 @@ git -C "$framework" apply --no-index --ignore-space-change "--directory=$example
 # bsdtar (macOS) reads zip archives.
 tar -xf "$here/fixtures/qa85-navigation-sources.zip" -C "$here" \
     || { echo 'Could not unpack the historical navigation sources.' >&2; exit 1; }
+# Pinned rather than copied from the checkout: after main's shield-blocking merge, the
+# current QaPlayerController needs gameplay types the pinned game sources lack.
 navigation='Assets/PCGDungeon/Scripts/QA'
-for file in ModelSensorGrid.cs ModelSensorPackage.cs QaNavigator4.cs QaWaypointMapSearch.cs QaWaypointClearance.cs QaPlayerController.cs; do
-    cp -f "$game_root/$navigation/$file" "$here/$navigation/$file"
-done
+expand_game_sources "$navigation_revision" \
+    "$navigation/ModelSensorGrid.cs" "$navigation/ModelSensorPackage.cs" "$navigation/QaNavigator4.cs" \
+    "$navigation/QaWaypointMapSearch.cs" "$navigation/QaWaypointClearance.cs" "$navigation/QaPlayerController.cs"
 cp -f "$sample"/Assets/Settings/AppUISettings.asset* "$assets/Settings/"
 cp -f "$sample"/Assets/Editor/CpuSampleShaders.cs* "$assets/BuildSupport/Editor/"
 ((prepare_only)) && exit 0
