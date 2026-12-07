@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import hashlib
 import json
 from contextlib import contextmanager
 import os
@@ -69,6 +71,48 @@ def validate_onnx(path: Path) -> None:
         raise PreparationError(f"Invalid ONNX model {path}: {error}") from error
 
 
+CONVERTER = Path(__file__).with_name("converter") / "QaModelConverter.cs"
+INFERENCE_PACKAGE = "2.4.1"
+
+
+def conversion_key(path: Path, editor: Path | None) -> str:
+    """Identify a conversion by everything that shapes its output.
+
+    The Editor path stands in for its version, which Unity installs in a
+    versioned folder.
+    """
+    digest = hashlib.sha256()
+    for part in (path.read_bytes(), CONVERTER.read_bytes(), INFERENCE_PACKAGE.encode(), str(editor).encode()):
+        digest.update(hashlib.sha256(part).digest())
+    return digest.hexdigest()
+
+
+def prepare_cached(config: DAGConfig, output: Path, path: str,
+                   convert: Callable[[], dict[str, Path]]) -> tuple[dict[str, Path], bool]:
+    """Reuse a conversion from config.conversion_cache, or convert and store it.
+
+    Returns the prepared models and whether they came from the cache. A hit is
+    copied into output, so each run keeps the artifact it used.
+    """
+    if config.conversion_cache is None:
+        return convert(), False
+    cached = config.conversion_cache / f"{conversion_key(Path(path), config.unity_editor)}.sentis"
+    if cached.is_file() and cached.stat().st_size > 0:
+        output.mkdir()
+        artifact = output / "model-0001.sentis"
+        shutil.copyfile(cached, artifact)
+        (output / "manifest.json").write_text(json.dumps(
+            [{"source": path, "artifact": str(artifact), "cache": str(cached)}], indent=2) + "\n", encoding="utf-8")
+        return {path: artifact}, True
+    prepared = convert()
+    config.conversion_cache.mkdir(parents=True, exist_ok=True)
+    # Publish atomically so a concurrent or interrupted run never reads a partial model.
+    partial = cached.with_name(f"{cached.name}.{os.getpid()}.partial")
+    shutil.copyfile(prepared[path], partial)
+    os.replace(partial, cached)
+    return prepared, False
+
+
 def prepare_models(config: DAGConfig, output: Path, paths: list[str], project: Path) -> dict[str, Path]:
     """Convert only newly available paths; the caller owns the per-run cache."""
     output.mkdir()
@@ -85,10 +129,9 @@ def prepare_models(config: DAGConfig, output: Path, paths: list[str], project: P
         (project / "ProjectSettings").mkdir(exist_ok=True)
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text(
             "m_EditorVersion: 6000.3.4f1\n", encoding="utf-8")
-        shutil.copyfile(Path(__file__).with_name("converter") / "QaModelConverter.cs",
-                        project / "Assets" / "Editor" / "QaModelConverter.cs")
+        shutil.copyfile(CONVERTER, project / "Assets" / "Editor" / "QaModelConverter.cs")
         (project / "Packages" / "manifest.json").write_text(json.dumps({
-            "dependencies": {"com.unity.ai.inference": "2.4.1", "com.unity.modules.jsonserialize": "1.0.0"},
+            "dependencies": {"com.unity.ai.inference": INFERENCE_PACKAGE, "com.unity.modules.jsonserialize": "1.0.0"},
         }), encoding="utf-8")
         (project / "conversion.json").write_text(json.dumps({"models": manifest}), encoding="utf-8")
         command = [str(config.unity_editor), "-batchmode", "-nographics", "-quit",

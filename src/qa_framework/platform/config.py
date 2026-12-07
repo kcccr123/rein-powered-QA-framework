@@ -27,6 +27,8 @@ class DAGConfig:
     output_dir: Path
     unity_editor: Path | None
     preparation_timeout: int = 600
+    # Converted models reused across runs; None converts every run.
+    conversion_cache: Path | None = None
 
 
 def positive_int(value: object, name: str) -> int:
@@ -240,7 +242,7 @@ def load_dag(path: Path) -> DAGConfig:
         remaining = {identity: parents - ready for identity, parents in remaining.items() if identity not in ready}
 
     preparation = data.get("model_preparation", {})
-    if not isinstance(preparation, dict) or set(preparation) - {"unity_editor", "timeout_seconds"}:
+    if not isinstance(preparation, dict) or set(preparation) - {"unity_editor", "timeout_seconds", "cache_dir"}:
         raise ValueError("invalid model_preparation settings")
     editor = None
     if any(node.type == "suite" for node in nodes):
@@ -250,4 +252,7 @@ def load_dag(path: Path) -> DAGConfig:
         if not editor.is_file():
             raise ValueError("model_preparation.unity_editor must name an existing executable")
     timeout = positive_int(preparation.get("timeout_seconds", 600), "model_preparation.timeout_seconds")
-    return DAGConfig(nodes, limit, output_dir, editor, timeout)
+    cache = preparation.get("cache_dir")
+    if cache is not None:
+        cache = host_path(text(cache, "model_preparation.cache_dir"))
+    return DAGConfig(nodes, limit, output_dir, editor, timeout, cache)

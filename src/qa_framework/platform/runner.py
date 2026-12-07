@@ -18,7 +18,9 @@ import zipfile
 
 from qa_framework.platform.config import DAGConfig, NodeConfig
 from qa_framework.platform.finalizer import collect_dataset, read_object, skip_analysis, write_json
-from qa_framework.platform.preparation import PreparationError, conversion_project, prepare_models, validate_onnx
+from qa_framework.platform.preparation import (
+    PreparationError, conversion_project, prepare_cached, prepare_models, validate_onnx,
+)
 
 
 class DockerError(RuntimeError):
@@ -273,15 +275,17 @@ class RunManager:
                             continue
                         output = self.directory / "models" / f"conversion-{len(self.prepared_models) + len(self.preparation_failures) + 1:04d}"
                         self.record("model_preparation_started", node_id=state.config.id, source=path)
-                        try:
+                        def convert(path=path, output=output):
                             if self.conversion_directory is None:
                                 self.conversion_directory = self.preparation_context.enter_context(conversion_project())
-                            prepared = prepare_models(self.config, output, [path], self.conversion_directory)
+                            return prepare_models(self.config, output, [path], self.conversion_directory)
+                        try:
+                            prepared, cached = prepare_cached(self.config, output, path, convert)
                         except (PreparationError, OSError, ValueError) as error:
                             self.preparation_failures[path] = str(error)
                             raise
                         self.prepared_models.update(prepared)
-                        self.record("model_preparation_finished", source=path, artifact=str(prepared[path]))
+                        self.record("model_preparation_finished", source=path, artifact=str(prepared[path]), cached=cached)
                     models = {agent_id: self.prepared_models[path] for agent_id, path in paths.items()}
                     state.jobs = self.suite_jobs(state, models)
                 self.ready.append(state.config.id)
