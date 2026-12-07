@@ -20,16 +20,37 @@ class PreparationError(RuntimeError):
     """A dependent suite cannot start when model preparation fails."""
 
 
+def removal_target(project: Path) -> str:
+    """Address a directory for deletion without the Win32 MAX_PATH limit.
+
+    The Editor populates Library/PackageCache, whose deepest paths exceed 260
+    characters. Win32 rejects those as ERROR_PATH_NOT_FOUND unless the path
+    carries the extended-length prefix, and a child path inherits the prefix
+    from the root rmtree walks.
+    """
+    if os.name != "nt":
+        return str(project)
+    resolved = os.path.abspath(str(project))
+    if resolved.startswith("\\\\?\\"):
+        return resolved
+    if resolved.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + resolved.lstrip("\\")
+    return "\\\\?\\" + resolved
+
+
 @contextmanager
 def conversion_project():
     project = Path(tempfile.mkdtemp(prefix="qa-model-conversion-"))
     try:
         yield project
     finally:
+        target = removal_target(project)
         # Windows can retain the Editor's directory handle briefly after process exit.
         for attempt in range(50):
             try:
-                shutil.rmtree(project)
+                shutil.rmtree(target)
+                break
+            except FileNotFoundError:
                 break
             except PermissionError:
                 if attempt == 49:
