@@ -58,6 +58,9 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
     protected override void OnUnitStart()
     {
         Time.timeScale = 100f;
+        // One action step per frame at most. With Unity's default cap (1/3 s), a busy machine runs up to 333
+        // steps per frame, and Update-driven game code (e.g. ExitKeyGate unlocking) only runs between them.
+        Time.maximumDeltaTime = QaPlayerController.StepDurationSeconds;
         player = CreateEpisode(CompletedEpisodes);
         policyRandom = PolicyActionStd.x > 0f ? new System.Random(Seed) : null;
         actor = player.GetComponent<CharacterController>();
