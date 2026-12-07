@@ -1,0 +1,21 @@
+## Smallest end-to-end check of the Caves trial path: one trial, five episodes.
+## Parameters match caves-clearance-replay.yaml so this exercises the real suite
+## settings rather than a reduced configuration.
+max_concurrent_containers: 1
+output_dir: ./runs
+model_preparation:
+  unity_editor: C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe
+
+nodes:
+  - id: smoke
+    type: suite
+    image: qa-dungeon-trials:local
+    agents: [{id: cathedral-ppo, model: models/cathedral-ppo/mean.onnx}]
+    episodes_per_trial: 5
+    environments:
+      - {id: caves-0, scene: Caves, parameters: {action_limit: 3600, policy_action_std: [0.6868821978569031, 0.716850221157074], stall_memory_actions: 60, seed_offset: 0}}
+
+  - id: collect
+    type: finalizer
+    image: qa-dungeon-trials:local
+    testing: {nodes: [smoke], scripts: []}
