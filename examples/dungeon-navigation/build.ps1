@@ -3,7 +3,9 @@ param(
     [string] $Game = (Join-Path $PSScriptRoot '../../../kawaii-power-little-adventure'),
     [string] $Unity = 'C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe',
     [switch] $Training,
-    [switch] $PrepareOnly
+    [switch] $PrepareOnly,
+    # Last training-branch commit before origin/main was merged in.
+    [string] $NavigationRevision = 'b734bf8d0bbc0db6460dcffdedbb56d3f3569ec5'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,9 +63,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not integrate the pinned Caves generator
 tar.exe -xf "$PSScriptRoot/fixtures/qa85-navigation-sources.zip" -C $PSScriptRoot
 if ($LASTEXITCODE -ne 0) { throw 'Could not unpack the historical navigation sources.' }
 $navigation = 'Assets/PCGDungeon/Scripts/QA'
-foreach ($file in 'ModelSensorGrid.cs', 'ModelSensorPackage.cs', 'QaNavigator4.cs', 'QaWaypointMapSearch.cs', 'QaWaypointClearance.cs', 'QaPlayerController.cs') {
-    Copy-Item -LiteralPath "$gameRoot/$navigation/$file" -Destination "$PSScriptRoot/$navigation/$file" -Force
-}
+# Pinned rather than copied from the checkout: after main's shield-blocking merge, the
+# current QaPlayerController needs gameplay types the pinned game sources lack.
+Expand-GameSources $NavigationRevision @(
+    "$navigation/ModelSensorGrid.cs", "$navigation/ModelSensorPackage.cs", "$navigation/QaNavigator4.cs",
+    "$navigation/QaWaypointMapSearch.cs", "$navigation/QaWaypointClearance.cs", "$navigation/QaPlayerController.cs"
+)
 Copy-Item -Path "$sample/Assets/Settings/AppUISettings.asset*" -Destination "$assets/Settings" -Force
 Copy-Item -Path "$sample/Assets/Editor/CpuSampleShaders.cs*" -Destination "$assets/BuildSupport/Editor" -Force
 if ($PrepareOnly) { return }
