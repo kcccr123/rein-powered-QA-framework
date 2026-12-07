@@ -2,7 +2,7 @@
 
 Findings from Catacombs PCG training runs, and tests to run before training on the signals they affect.
 
-## 2026-12-07: Catacombs candidate contract and enemy check
+## 2026-12-05: Catacombs candidate contract and enemy check
 
 Setup: game `68edb72` plus the `CatacombsPolicyMapping` and `TreasureChest.ItemCount` changes later committed as
 `407f75f`, built through a working copy of `examples/dungeon-navigation/fixtures/catacombs` (since folded into it and
@@ -55,3 +55,69 @@ chasing or attacking) and `enemy_attacks_started`.
    reward. To make loot a level-design choice, the treasure room count (fixed at 2) would also need to be an action.
 
 The combat setting is also the natural skill axis for a population of player types.
+
+### Why the QA agent does not attack on its own
+
+`cathedral-ppo` has two outputs, movement only (`QaLocalMovementPolicyMapping.ActionSize` = 2; its decoder leaves
+attack and interact false). Every attack and chest opening comes from the trial: with `use_combat_and_loot` on,
+`DungeonNavigationTrial.ApplyAction` sets attack and interact on every step. "Combat on" therefore means a perfect,
+reflexive fighter, not the agent's skill; that is why test 1 above changes the trial, not the model.
+
+## 2026-12-07: Training driver dry run (`Training/pcg_qa_loop.py`, game repo)
+
+One PPO update of 96 candidates (6 containers x 16 levels), run `runs/pcg/1207-122956`.
+
+### Result
+
+The loop works end to end: 96 levels in 268 s, evidence matched to every candidate, checkpoint and
+`pcg-catacombs.onnx` written. Update 1: mean reward 1.65, clear rate 0.94, mean time fit 0.47, median steps of
+clears 1476, 5 timeouts at 7200, no generation failures reported. These numbers are not a baseline: the step counts
+are distorted by the frame-cap issue below.
+
+### Issues found
+
+1. **Exit opens late under load (frame cap).** Clears ended on the same step counts on different levels: 367 (x3),
+   700 (x4), 1033 (x5), 1367, 1700 (x2), 2033, a 333-step cadence. In one 1033-step level the agent held all keys
+   at step 900, reached the exit at 1010 and pushed against the locked barrier until 1033. Cause:
+   `DungeonNavigationTrial.OnUnitStart` set `Time.timeScale = 100` but left `Time.maximumDeltaTime` at Unity's
+   default 1/3 s, so a slow frame (six containers sharing the CPU) ran up to 33.3 game-seconds = 333 action steps,
+   and `Update`-driven game code ran only between them. `ExitKeyGate` unlocks in `Update`; enemy behaviour may also
+   depend on it (unverified). The clear time then depends on machine load, not only the level, which the pacing reward
+   would learn. `CathedralTrainingEnvironment` already capped `maximumDeltaTime` at one step; the trial now does too.
+   Every Catacombs result before this fix (holdout, both smokes, the enemy check) was measured without the cap.
+   It may also explain:
+   - the enemy check's "enemies die inside their windup": with combat on, the attacks run every step while enemy
+     logic may only update between frames;
+   - level `small-wide-833002` taking 277 steps in one run and 292 in another on an identical level.
+   Both need re-checking on the fixed image.
+
+   **Verified on the rebuilt image** (run `runs/pcg/1207-130007`, the same 96 seeds and actions, so pairs match
+   level for level). The 333-step clusters are gone; the only repeated count is the 7200 timeout. 67 levels took
+   exactly the same steps as before, so the simulation is deterministic per seed. Every level that changed ended
+   sooner, with all clustered clears moving off the boundary: 367 to 204-311, 700 to 533-664, 1033 to 861-1019,
+   1700 to 1553 and 1614. 6 clears still end 7-63 steps after first coming within 2.5 of the exit, at varied counts;
+   their tracks show the agent circling at 1.3-2.9 from the exit, so that is navigation, not the gate. Wall clock was
+   unchanged (269 s against 268 s for the update). Damage was nonzero in 6 of 96 levels (0.7-3.5) against 4 before
+   the fix, so the cap is not the whole story behind the enemy check's zero damage; that still needs the combat
+   tests. The `invalid_key_layout` level now counts as a generation failure (reward -1).
+   Fixed-image update 1: mean reward 1.63, clear rate 0.94, mean time fit 0.46, median clear 1476.5 steps.
+2. **Invalid key layouts scored as neutral.** One candidate ended at step 0 with `end_reason`
+   `invalid_key_layout` (the generator placed fewer exit keys than the level requires). The trial does not set
+   `generation_failed` for this, so it scored 0 instead of the -1 penalty. The driver now treats it as a generation
+   failure.
+3. **Trial folders past the Windows path limit.** The first launch failed before any level ran: `[WinError 206] The
+   filename or extension is too long` creating a 251-character trial folder. The driver's layout
+   (`runs/pcg-catacombs/<yyyymmdd-hhmmss>/updates/update-0001/qa-run-*/...`) nested about 22 characters deeper than
+   the holdout runs. Shortened to `runs/pcg/<mmdd-hhmmss>/u0001`, 228 characters, the same depth as runs that worked.
+   This only buys room: the framework should create trial folders with extended-length paths, as the collect
+   finalizer now does.
+
+### Earlier issues, same day
+
+- **Collect finalizer failed past MAX_PATH** (262-character trial path). Fixed with extended-length paths in
+  `finalizer.py`; `test_dataset_reads_trials_past_max_path`.
+- **Model conversion dominated short runs.** Converting the QA model to Sentis took 4.6 minutes per run against about
+  2 minutes of play. Converted models are now cached across runs (`model_preparation.cache_dir`), keyed by the ONNX
+  bytes, the converter source, the inference package version and the Editor path.
+- **Damage was always 0.** See the enemy check above; the reward leaves damage, deaths and loot out until the
+  combat-skill tests pass.
