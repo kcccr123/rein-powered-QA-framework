@@ -3,6 +3,7 @@ from pathlib import Path
 
 from qa_framework.platform.config import DAGConfig, NodeConfig
 from qa_framework.platform.finalizer import collect_dataset, read_object, read_records, run_analysis, write_json
+from qa_framework.platform.paths import extended_length
 from qa_framework.platform.runner import RunManager
 
 
@@ -57,6 +58,19 @@ def test_analysis_reads_training_and_movement_datasets(tmp_path):
     assert testing["metrics"]["by_agent_and_environment"] == {
         "moving/lane": {"episodes": 1, "stuck_episodes": 0}, "stalled/lane": {"episodes": 1, "stuck_episodes": 1}
     }
+
+
+# save a suite whose trial outputs pass 260 characters -> aggregate from the plain path -> read every episode
+def test_dataset_reads_trials_past_max_path(tmp_path):
+    suite = tmp_path / ("deep-node-" * 12) / "comparison"
+    # Only setup needs the prefix; the finalizer gets the ordinary path a run manager holds.
+    save_suite(Path(extended_length(suite)))
+    assert len(str(suite / "trials" / "trial-moving" / "output" / "episodes.jsonl")) > 260
+
+    index = collect_dataset(tmp_path / "dataset", {"testing": [suite]})
+
+    assert index["complete"], index
+    assert index["testing"][0]["received_episodes"] == 2
 
 
 # leave a suite running -> verify finalizer waits -> crash trials -> keep partial episodes and skip scripts
