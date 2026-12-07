@@ -9,6 +9,8 @@ example="$(cd "$here/../.." && pwd)"
 game="$(cd "$example/../../../kawaii-power-little-adventure" && pwd)"
 unity="${QA_UNITY_EDITOR:-/Applications/Unity/Hub/Editor/6000.3.4f1/Unity.app/Contents/MacOS/Unity}"
 [[ -x "$unity" ]] || { echo "Missing Unity Editor: $unity" >&2; exit 1; }
+# Game sources for the Player: PCG candidate decoding and chest loot counts need this revision or later.
+revision=407f75fe93c86bfcb56226bb59b6556143250843
 build_root="$example/runs/catacombs-build"
 # No drive mapping is needed here: macOS has no 260-character path limit.
 project="$build_root/UnityProject"
@@ -17,7 +19,9 @@ mkdir -p "$build_root"
 if [[ ! -f "$example/ProjectSettings/ProjectVersion.txt" || ! -f "$example/Assets/PCGDungeon/Scripts/QA/ModelSensorSnapshot.cs" ]]; then
     "$example/build.sh" --prepare-only
 fi
-[[ -f "$project/Packages/manifest.json" ]] || "$here/prepare.sh" "$project"
+if [[ ! -f "$project/Packages/manifest.json" || "$(cat "$project/game-revision.txt" 2>/dev/null)" != "$revision" ]]; then
+    "$here/prepare.sh" "$project" "$revision"
+fi
 
 assets="$project/Assets"
 qa="$assets/PCGDungeon/Scripts/QA"
@@ -33,7 +37,7 @@ for file in QaWaypointPolicyMapping QaLocalMovementPolicyMapping; do
     cp "$example/Assets/PCGDungeon/Scripts/Policy/$file".cs* "$assets/PCGDungeon/Scripts/Policy/"
 done
 # Start from the pinned gameplay controller before applying the trial's adapter changes.
-git -C "$game" archive 1add103 -- Assets/PCGDungeon/Scripts/QA/QaPlayerController.cs | tar -xf - -C "$project" \
+git -C "$game" archive "$revision" -- Assets/PCGDungeon/Scripts/QA/QaPlayerController.cs | tar -xf - -C "$project" \
     || { echo 'Could not restore the Catacombs player controller' >&2; exit 1; }
 mkdir -p "$assets/BuildSupport"
 cp -R "$example"/Assets/BuildSupport/* "$assets/BuildSupport/"
@@ -55,35 +59,11 @@ def edit(path, original, replacement):
     open(path, "w", encoding="utf-8").write(source.replace(original, replacement))
 
 edit(f"{assets}/Scenes/Catacombs.unity", "Cathedral", "Catacombs")
-edit(f"{qa}/Schema/QaObjectType.cs", "    Exit", "    Exit,\n    Wall = Obstacle,\n    LevelEnd = Exit")
-edit(f"{qa}/Schema/QaRayObservation.cs", "    public static QaRayObservation Miss", """    public QaObjectType HitId => ObjectType;
-
-    public QaRayObservation(QaObjectType hitId, float distance01)
-        : this(hitId != QaObjectType.None, distance01, hitId) { }
-
-    public static QaRayObservation Miss""")
 controller = f"{qa}/QaPlayerController.cs"
-edit(controller, "    private void UseItem(ItemDefinition item)", """    public bool TryCollectLootInReach(Collider hit)
-    {
-        if (hit == null) return false;
-        if (hit is MeshCollider mesh && !mesh.convex)
-        {
-            // Match normal Interact reach for a key's non-convex collider.
-            if (Array.IndexOf(Physics.OverlapSphere(transform.position, interactRange), hit) < 0)
-                return false;
-        }
-        else if ((hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude >
-            interactRange * interactRange)
-            return false;
-        var loot = hit.GetComponentInParent<QaLootPickup>();
-        if (loot == null || !loot.TryCollect()) return false;
-        powerupCount++;
-        metrics.PowerupsUsed++;
-        UseItem(loot.Item);
-        return true;
-    }
-
-    private void UseItem(ItemDefinition item)""")
+# The pinned revision already has the Wall/LevelEnd schema and HitId constructor; only key reach differs.
+edit(controller, "        return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <=",
+     "        if (hit is MeshCollider mesh && !mesh.convex) return System.Array.IndexOf(Physics.OverlapSphere(transform.position, interactRange), hit) >= 0 && CollectLoot(hit); // key meshes are non-convex\n"
+     "        return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <=")
 edit(controller, "private const float StepDurationSeconds", "public const float StepDurationSeconds")
 edit(controller, "    public QaEpisodeMetrics Metrics => metrics;", """    public QaEpisodeMetrics Metrics => metrics;
     public event Action<QaLootPickup> ItemCollected;""")
@@ -98,7 +78,14 @@ edit(f"{qa}/ModelSensorPackage.cs", "            Vector3 destination = collider.
             else
                 destination = collider.ClosestPoint(origin);""")
 edit(f"{assets}/Trials/DungeonNavigationTrial.cs", "        public int cave_walkable_tiles;", """        public int exit_keys_collected, exit_keys_required, exit_keys_placed, keys_seen, key_goals_assigned, key_goals_deferred, all_keys_step;
-        public bool gate_anchor_used;""")
+        public bool gate_anchor_used;
+        public string candidate_id;
+        public float[] candidate_action;
+        public CatacombsParameters catacombs;
+        public bool generation_failed;
+        public int loot_spawned, chests_spawned, chests_opened, treasure_collected;
+        public int enemies_spawned, enemy_attacks_started;
+        public float enemy_engaged_seconds;""")
 EOF
 
 log="$build_root/unity-build.log"

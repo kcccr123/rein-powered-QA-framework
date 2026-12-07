@@ -4,8 +4,9 @@ Findings from Catacombs PCG training runs, and tests to run before training on t
 
 ## 2026-12-07: Catacombs candidate contract and enemy check
 
-Setup: game `68edb72` with uncommitted `CatacombsPolicyMapping` and `TreasureChest.ItemCount`, built through
-`examples/dungeon-navigation/fixtures/catacombs-head`, image `qa-catacombs:current`. QA agent: `models/cathedral-ppo/mean.onnx`
+Setup: game `68edb72` plus the `CatacombsPolicyMapping` and `TreasureChest.ItemCount` changes later committed as
+`407f75f`, built through a working copy of `examples/dungeon-navigation/fixtures/catacombs` (since folded into it and
+pinned to `407f75f`), image `qa-catacombs:current`. QA agent: `models/cathedral-ppo/mean.onnx`
 with the Catacombs holdout settings (`action_limit` 7200, key objectives, gate anchor and trail).
 
 ### Candidate smoke (`qa-run-ca72a4f64a43479aba36e1ebf49966a7`)

@@ -35,11 +35,29 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private float lateKeySearchSeparation;
     private readonly List<Vector3> gateTrail = new();
     private int returnTrailIndex, trailTargetStart;
+    private Candidate[] candidates;
+    private Candidate candidate;
+    private CatacombsParameters generated;
+    private bool generationFailed;
+    private TreasureChest[] chests;
+    private int looseLootSpawned;
+    private EnemyBrain[] enemies;
+    private string[] enemyStates;
+    private int enemyAttacksStarted;
+    private float enemyEngagedSeconds;
 
     [Serializable] private sealed class Assignment { public TrialEnvironment environment; }
     [Serializable] private sealed class TrialEnvironment { public Parameters parameters; }
+    // One PCG candidate per episode: the level seed and the policy's raw action.
+    [Serializable] private sealed class Candidate
+    {
+        public string id;
+        public int seed;
+        public float[] action;
+    }
     [Serializable] private sealed class Parameters
     {
+        public Candidate[] candidates;
         public int seed_offset, action_limit, stall_memory_actions;
         public bool use_combat_and_loot, explore_known_floor, key_objectives, widen_key_search;
         public bool use_gate_anchor, use_gate_trail;
@@ -81,25 +99,62 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             returnActionStd = ReadOptionalActionStd(parameters.return_policy_action_std, "return_policy_action_std");
             stalledSearchActionStd = ReadOptionalActionStd(parameters.stalled_key_search_policy_action_std,
                 "stalled_key_search_policy_action_std");
+            candidates = parameters.candidates ?? Array.Empty<Candidate>();
         }
 
         PolicyActionStd = searchActionStd;
-        Seed = checked(830000 + seedOffset + episodeIndex);
-        UnityEngine.Random.InitState(Seed);
         var settings = generator.GenerationSettings;
-        int roomCount = UnityEngine.Random.Range(PcgPolicyMapping.MinRooms, PcgPolicyMapping.MaxRooms + 1);
-        var parametersForSeed = PcgPolicyMapping.Parameters(Seed, roomCount, settings);
-        if (settings.generation.dungeonType != DungeonType.Catacombs || !manager.GenerateDungeon(parametersForSeed))
-            throw new InvalidOperationException("Catacombs generation failed for seed " + Seed);
+        if (settings.generation.dungeonType != DungeonType.Catacombs)
+            throw new InvalidOperationException("The Catacombs scene is not set to generate catacombs");
+        PcgGenerationParameters parametersForSeed;
+        if (candidates.Length > 0)
+        {
+            if (episodeIndex >= candidates.Length)
+                throw new InvalidOperationException("Episode " + episodeIndex + " has no candidate; "
+                    + candidates.Length + " were assigned");
+            candidate = candidates[episodeIndex];
+            Seed = candidate.seed;
+            parametersForSeed = CatacombsPolicyMapping.Parameters(Seed, candidate.action, settings);
+        }
+        else
+        {
+            candidate = null;
+            Seed = checked(830000 + seedOffset + episodeIndex);
+            UnityEngine.Random.InitState(Seed);
+            int roomCount = UnityEngine.Random.Range(PcgPolicyMapping.MinRooms, PcgPolicyMapping.MaxRooms + 1);
+            parametersForSeed = PcgPolicyMapping.Parameters(Seed, roomCount, settings);
+        }
+        generated = parametersForSeed.Catacombs ?? settings.generation.catacombs;
+        generationFailed = !manager.GenerateDungeon(parametersForSeed);
+        if (generationFailed)
+        {
+            // Report the candidate as a generation failure without playing it. The base trial
+            // still needs a level and player to start an episode, so build the default level
+            // for the same seed; the episode ends before its first action.
+            if (candidate == null || !manager.GenerateDungeon(CatacombsPolicyMapping.Parameters(
+                    Seed, new float[CatacombsPolicyMapping.ActionSize], settings)))
+                throw new InvalidOperationException("Catacombs generation failed for seed " + Seed);
+        }
 
         var exit = generator.GetComponentInChildren<QaExitZone>();
         gate = exit.GetComponent<ExitKeyGate>();
         if (gate == null) throw new InvalidOperationException("Missing Catacombs key gate for seed " + Seed);
         requiredKeys = settings.generation.catacombs.ExitKeyCount;
         invalidKeyLayout = gate.RequiredKeys != requiredKeys;
-        exit.gameObject.AddComponent<ModelSensorTarget>().HitId = QaObjectType.LevelEnd;
+        // Current generators already tag the exit; add the tag only when it is missing.
+        var exitTarget = exit.GetComponent<ModelSensorTarget>() ?? exit.gameObject.AddComponent<ModelSensorTarget>();
+        exitTarget.HitId = QaObjectType.LevelEnd;
         Rooms = manager.GeneratedRoomCount;
         ExitPosition = exit.transform.position;
+        // Loot available at the start: loose pickups other than exit keys, plus chest contents.
+        looseLootSpawned = 0;
+        foreach (var pickup in generator.GetComponentsInChildren<QaLootPickup>())
+            if (!(pickup.Item is KeyDefinition)) looseLootSpawned++;
+        chests = generator.GetComponentsInChildren<TreasureChest>();
+        enemies = generator.GetComponentsInChildren<EnemyBrain>();
+        enemyStates = new string[enemies.Length];
+        enemyAttacksStarted = 0;
+        enemyEngagedSeconds = 0f;
         actor = generator.Player.GetComponent<QaPlayerController>();
         if (actor == null) actor = generator.Player.AddComponent<QaPlayerController>();
         if (actor.GetComponent<ModelSensorPackage>() == null)
@@ -140,8 +195,28 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     protected override void FixedUpdate()
     {
         // Keep a generator defect in the seed denominator and continue the batch.
-        if (invalidKeyLayout) EndUnit();
-        else base.FixedUpdate();
+        if (invalidKeyLayout || generationFailed) EndUnit();
+        else
+        {
+            base.FixedUpdate();
+            ObserveEnemies();
+        }
+    }
+
+    // Enemy behaviour is not in the player's metrics; sample each brain's state per physics step.
+    private void ObserveEnemies()
+    {
+        if (enemies == null || actor == null || !actor.EpisodeActive) return;
+        bool chasing = false;
+        for (int i = 0; i < enemies.Length; i++)
+        {
+            if (enemies[i] == null) continue;
+            string state = enemies[i].StateName;
+            if (state == "Chase" || state == "Attack") chasing = true;
+            if (state == "Attack" && enemyStates[i] != "Attack") enemyAttacksStarted++;
+            enemyStates[i] = state;
+        }
+        if (chasing) enemyEngagedSeconds += Time.fixedDeltaTime;
     }
 
     protected override void ConfigureNavigator(QaNavigator4 navigator, ModelSensorPackage sensors)
@@ -346,6 +421,32 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.key_goals_deferred = keyGoalsDeferred;
         report.evidence.all_keys_step = allKeysStep;
         report.evidence.gate_anchor_used = gateAnchorUsed;
+
+        report.evidence.candidate_id = candidate?.id ?? "";
+        report.evidence.candidate_action = candidate?.action ?? Array.Empty<float>();
+        report.evidence.catacombs = generated;
+        report.evidence.chests_spawned = chests.Length;
+        report.evidence.loot_spawned = looseLootSpawned;
+        foreach (var chest in chests)
+        {
+            if (chest == null) continue;
+            report.evidence.loot_spawned += chest.ItemCount;
+            if (chest.IsOpen) report.evidence.chests_opened++;
+        }
+        // loot_collected counts every pickup, exit keys included.
+        report.evidence.treasure_collected = report.evidence.loot_collected - report.evidence.exit_keys_collected;
+        report.evidence.enemies_spawned = enemies.Length;
+        report.evidence.enemy_attacks_started = enemyAttacksStarted;
+        report.evidence.enemy_engaged_seconds = enemyEngagedSeconds;
+        report.evidence.generation_failed = generationFailed;
+        if (generationFailed)
+        {
+            // These describe the stand-in default level, not the candidate.
+            report.evidence.end_reason = "generation_failed";
+            report.evidence.room_count = report.evidence.exit_keys_placed = 0;
+            report.evidence.chests_spawned = report.evidence.loot_spawned = 0;
+            report.evidence.keys_seen = report.evidence.enemies_spawned = 0;
+        }
         return report;
     }
 

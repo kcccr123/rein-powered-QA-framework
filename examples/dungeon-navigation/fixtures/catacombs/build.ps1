@@ -2,6 +2,8 @@ param([string] $Image = 'qa-catacombs-key-search-local:local')
 $ErrorActionPreference = 'Stop'
 $example = (Resolve-Path "$PSScriptRoot/../..").Path
 $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
+# Game sources for the Player: PCG candidate decoding and chest loot counts need this revision or later.
+$revision = '407f75fe93c86bfcb56226bb59b6556143250843'
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -27,8 +29,10 @@ subst.exe $drive $buildRoot
 if ($LASTEXITCODE -ne 0) { throw "Could not map the Catacombs build to $drive" }
 try {
     $project = Join-Path ($drive + [IO.Path]::DirectorySeparatorChar) 'UnityProject'
-    if (!(Test-Path "$project/Packages/manifest.json")) {
-        & "$PSScriptRoot/prepare.ps1" -Project $project
+    $prepared = "$project/game-revision.txt"
+    if (!(Test-Path "$project/Packages/manifest.json") -or !(Test-Path $prepared) -or
+        [IO.File]::ReadAllText($prepared) -ne $revision) {
+        & "$PSScriptRoot/prepare.ps1" -Project $project -Revision $revision
     }
     $assets = Join-Path $project 'Assets'
     $qa = Join-Path $assets 'PCGDungeon/Scripts/QA'
@@ -45,7 +49,7 @@ try {
     }
     # Start from the pinned gameplay controller before applying the trial's adapter changes.
     $controllerArchive = Join-Path $project 'qa-controller.tar'
-    git -C $game -c "safe.directory=$($game.Replace('\','/'))" archive "--output=$controllerArchive" 1add103 -- Assets/PCGDungeon/Scripts/QA/QaPlayerController.cs
+    git -C $game -c "safe.directory=$($game.Replace('\','/'))" archive "--output=$controllerArchive" $revision -- Assets/PCGDungeon/Scripts/QA/QaPlayerController.cs
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the Catacombs player controller' }
     tar.exe -xf $controllerArchive -C $project
     if ($LASTEXITCODE -ne 0) { throw 'Could not restore the Catacombs player controller' }
@@ -55,38 +59,9 @@ try {
     Copy-Item -Path "$example/Assets/Scenes/Bootstrap.unity*" -Destination "$assets/Scenes" -Force
     Copy-Item -LiteralPath "$example/Assets/Scenes/Cathedral.unity" -Destination "$assets/Scenes/Catacombs.unity"
     Edit-Source "$assets/Scenes/Catacombs.unity" 'Cathedral' 'Catacombs'
-    Edit-Source "$qa/Schema/QaObjectType.cs" '    Exit' "    Exit,`n    Wall = Obstacle,`n    LevelEnd = Exit"
-    Edit-Source "$qa/Schema/QaRayObservation.cs" '    public static QaRayObservation Miss' @'
-    public QaObjectType HitId => ObjectType;
-
-    public QaRayObservation(QaObjectType hitId, float distance01)
-        : this(hitId != QaObjectType.None, distance01, hitId) { }
-
-    public static QaRayObservation Miss
-'@
-    Edit-Source "$qa/QaPlayerController.cs" '    private void UseItem(ItemDefinition item)' @'
-    public bool TryCollectLootInReach(Collider hit)
-    {
-        if (hit == null) return false;
-        if (hit is MeshCollider mesh && !mesh.convex)
-        {
-            // Match normal Interact reach for a key's non-convex collider.
-            if (Array.IndexOf(Physics.OverlapSphere(transform.position, interactRange), hit) < 0)
-                return false;
-        }
-        else if ((hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude >
-            interactRange * interactRange)
-            return false;
-        var loot = hit.GetComponentInParent<QaLootPickup>();
-        if (loot == null || !loot.TryCollect()) return false;
-        powerupCount++;
-        metrics.PowerupsUsed++;
-        UseItem(loot.Item);
-        return true;
-    }
-
-    private void UseItem(ItemDefinition item)
-'@
+    # The pinned revision already has the Wall/LevelEnd schema and HitId constructor; only key reach differs.
+    Edit-Source "$qa/QaPlayerController.cs" '        return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <=' '        if (hit is MeshCollider mesh && !mesh.convex) return System.Array.IndexOf(Physics.OverlapSphere(transform.position, interactRange), hit) >= 0 && CollectLoot(hit); // key meshes are non-convex
+        return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <='
     Edit-Source "$qa/QaPlayerController.cs" 'private const float StepDurationSeconds' 'public const float StepDurationSeconds'
     $playerController = "$qa/QaPlayerController.cs"
     Edit-Source $playerController '    public QaEpisodeMetrics Metrics => metrics;' @'
@@ -109,6 +84,13 @@ try {
     Edit-Source "$assets/Trials/DungeonNavigationTrial.cs" '        public int cave_walkable_tiles;' @'
         public int exit_keys_collected, exit_keys_required, exit_keys_placed, keys_seen, key_goals_assigned, key_goals_deferred, all_keys_step;
         public bool gate_anchor_used;
+        public string candidate_id;
+        public float[] candidate_action;
+        public CatacombsParameters catacombs;
+        public bool generation_failed;
+        public int loot_spawned, chests_spawned, chests_opened, treasure_collected;
+        public int enemies_spawned, enemy_attacks_started;
+        public float enemy_engaged_seconds;
 '@
 
     $unity = 'C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe'
