@@ -91,6 +91,9 @@ try {
         public int loot_spawned, chests_spawned, chests_opened, treasure_collected;
         public int enemies_spawned, enemy_attacks_started;
         public float enemy_engaged_seconds;
+        public string player_id;
+        public float player_reaction_seconds, player_move_speed_scale;
+        public int attacks_withheld;
 '@
 
     $unity = 'C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe'

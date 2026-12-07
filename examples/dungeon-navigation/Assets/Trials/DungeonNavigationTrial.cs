@@ -17,10 +17,14 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
     protected bool UseCombatAndLoot;
     protected bool ExploreKnownFloor;
     protected Vector2 PolicyActionStd;
+    // Player-skill fraction of full movement speed; 1 keeps today's agent.
+    protected float MoveSpeedScale = 1f;
     protected CathedralDoorways Doorways;
     protected abstract QaPlayerController CreateEpisode(int episodeIndex);
     protected abstract void CloseEpisode(string reason);
     protected virtual void ConfigureNavigator(QaNavigator4 navigator, ModelSensorPackage perception) { }
+    // With combat on, whether this step presses attack. The default attacks every step.
+    protected virtual bool AttackThisStep() => true;
 
     private QaPlayerController player;
     private CharacterController actor;
@@ -136,7 +140,15 @@ public abstract class DungeonNavigationTrial : QaPlatformAdapter
         else
             unguidedActions++;
         if (UseCombatAndLoot)
-            command = new QaAction(command.MoveX, command.MoveY, true, true, 0);
+            command = new QaAction(command.MoveX, command.MoveY, AttackThisStep(), true, 0);
+        if (MoveSpeedScale < 1f)
+        {
+            // Normalize first, as the controller does, so diagonal moves slow down as much as straight ones.
+            var move = new Vector2(command.MoveX, command.MoveY);
+            if (move.sqrMagnitude > 1f) move.Normalize();
+            move *= MoveSpeedScale;
+            command = new QaAction(move.x, move.y, command.Attack, command.Interact, command.Ability);
+        }
         trace?.BeginAction(movement.Count + 1, actor.transform.position, sensors.NavigationTraces);
         player.ApplyAction(command);
         pendingMovement = new MovementSample

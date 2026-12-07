@@ -48,13 +48,27 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
 
     [Serializable] private sealed class Assignment { public TrialEnvironment environment; }
     [Serializable] private sealed class TrialEnvironment { public Parameters parameters; }
-    // One PCG candidate per episode: the level seed and the policy's raw action.
+    // One PCG candidate per episode: the level seed, the policy's raw action and who plays it.
     [Serializable] private sealed class Candidate
     {
         public string id;
         public int seed;
         public float[] action;
+        public PlayerProfile player;
     }
+    // A simulated player's skill. Zero values keep today's agent: attack every step, full speed.
+    [Serializable] private sealed class PlayerProfile
+    {
+        public string id;
+        // Attack only once an enemy has stayed within reach this long (enemy windup is 0.4 s).
+        public float reaction_seconds;
+        // Fraction of full movement speed, in (0, 1]; 0 or unset means 1.
+        public float move_speed_scale;
+    }
+    // Player attack reach: the hit sphere sits range/2 ahead with radius range (1.25), about 1.9 in all.
+    private const float EnemyReach = 2f;
+    private PlayerProfile player;
+    private int reactionSteps, enemyInReachSteps, attacksWithheld;
     [Serializable] private sealed class Parameters
     {
         public Candidate[] candidates;
@@ -103,6 +117,14 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         }
 
         PolicyActionStd = searchActionStd;
+        player = episodeIndex < candidates.Length ? candidates[episodeIndex].player : null;
+        float reaction = player?.reaction_seconds ?? 0f;
+        float speed = player?.move_speed_scale ?? 0f;
+        if (!float.IsFinite(reaction) || reaction < 0f || !float.IsFinite(speed) || speed < 0f || speed > 1f)
+            throw new ArgumentException("Player profile needs reaction_seconds >= 0 and move_speed_scale in [0, 1]");
+        reactionSteps = Mathf.RoundToInt(reaction / QaPlayerController.StepDurationSeconds);
+        MoveSpeedScale = speed > 0f ? speed : 1f;
+        enemyInReachSteps = attacksWithheld = 0;
         var settings = generator.GenerationSettings;
         if (settings.generation.dungeonType != DungeonType.Catacombs)
             throw new InvalidOperationException("The Catacombs scene is not set to generate catacombs");
@@ -217,6 +239,24 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             enemyStates[i] = state;
         }
         if (chasing) enemyEngagedSeconds += Time.fixedDeltaTime;
+    }
+
+    // A slower player swings only after an enemy has been in reach for reactionSteps steps in a row.
+    protected override bool AttackThisStep()
+    {
+        if (reactionSteps <= 0) return true;
+        bool inReach = false;
+        foreach (var enemy in enemies)
+        {
+            if (enemy == null) continue;
+            Vector3 offset = enemy.transform.position - actor.transform.position;
+            offset.y = 0f;
+            if (offset.sqrMagnitude <= EnemyReach * EnemyReach) { inReach = true; break; }
+        }
+        enemyInReachSteps = inReach ? enemyInReachSteps + 1 : 0;
+        bool attack = enemyInReachSteps > reactionSteps;
+        if (inReach && !attack) attacksWithheld++;
+        return attack;
     }
 
     protected override void ConfigureNavigator(QaNavigator4 navigator, ModelSensorPackage sensors)
@@ -439,6 +479,10 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.enemy_attacks_started = enemyAttacksStarted;
         report.evidence.enemy_engaged_seconds = enemyEngagedSeconds;
         report.evidence.generation_failed = generationFailed;
+        report.evidence.player_id = player?.id ?? "";
+        report.evidence.player_reaction_seconds = reactionSteps * QaPlayerController.StepDurationSeconds;
+        report.evidence.player_move_speed_scale = MoveSpeedScale;
+        report.evidence.attacks_withheld = attacksWithheld;
         if (generationFailed)
         {
             // These describe the stand-in default level, not the candidate.
