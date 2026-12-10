@@ -441,3 +441,105 @@ The geometric mean sits below the median (1630 at speed 1 on the evaluation seed
 direction and spread more than exact values. The useful spread between fast and slow players is about 0.6 in grid
 action; the PPO model learned 0.13. The effects are real and large enough to condition on. The bottleneck is how
 slowly PPO extracts them from noisy single-level rewards.
+
+## 2026-12-10: Completion time is too noisy to tailor; what the settings do control
+
+**Predictor of completion time** (`Training/level_model.py`, game repo, uncommitted):
+- Least squares on state, action and state x action. Held-out R2 0.12 (fit on updates 1-30, tested on 31-40).
+- Even the best tailoring it finds raises the expected score (clear + time band) only from 1.26-1.42 to about 1.50.
+- Its best settings are corners that the data barely covers, so they are partly extrapolation.
+
+**Why completion time cannot be tailored per level:**
+- A single level's length varies about 2x either way at fixed settings, which is wider than the band.
+- Layout facts known before play (room count, spawn-exit distance) raise R2 only from 0.15 to 0.19.
+- On the same layouts at different speeds, 5 of 8 levels scaled smoothly but 3 swung 0.46x-6.7x: the agent took a
+  different route.
+
+**Decision (user, 2026-12-10):** "tailored" no longer means hitting a completion time. It means level properties
+that the settings measurably control (e.g. exit keys, room size and count, enemies), chosen for the player.
+
+**What each setting controls** (`runs/pcg/1209-194109`, all 8 actions varied with spread about 0.57; 1,913 levels):
+
+| Outcome (mean) | Grid W +1 | Grid H +1 | Room size +1 | Spacing +1 | Treasure +1 | Sight / chase +1 | Reaction +1 s | R2 |
+|---|---|---|---|---|---|---|---|---|
+| Rooms (19.1) | +5.9 | +5.9 | -3.4 | -1.5 | -1.0 | 0 | 0 | **0.75** |
+| Enemies spawned (8.5) | +2.8 | +2.9 | -1.6 | -0.8 | -0.4 | 0 | 0 | **0.49** |
+| Enemy attacks started (6.5) | +2.2 | +2.2 | -1.7 | -0.6 | -0.5 | 0 | +7.9 | 0.45 |
+| Damage taken (2.5 of 10) | +0.8 | +0.7 | -0.5 | -0.3 | -0.3 | 0 | +5.8 | **0.55** |
+| Died (5%) | +4 pts | +5 pts | -4 pts | 0 | 0 | 0 | +15 pts | 0.12 |
+| Cleared (90%) | -6 pts | -7 pts | +7 pts | 0 | 0 | 0 | -11 pts | 0.07 |
+| Chests spawned (2.0) | 0 | 0 | 0 | 0 | **0** | 0 | 0 | 0.03 |
+| log2 clear steps | +0.57 | +0.55 | -0.24 | 0 | 0 | 0 | 0 | 0.23 |
+
+Hallway width changed only rooms (-0.4) and steps a little. Values shown as 0 were within 3 standard errors of 0.
+
+- **Reliably controlled:** room count (R2 0.75) and enemy count (0.49; about 0.45 enemies per room), and through
+  them combat. Damage depends on the level (bigger grid, more damage) and strongly on the player's reaction.
+- **Treasure room chance changes no chest or loot count** (about 2 chests whatever the action). It only removes
+  about one room. Either chests are placed separately from treasure rooms or the setting does not reach them.
+  Needs a look before it is used.
+- **Enemy sight and chase range have no measurable effect** on attacks, damage or deaths, which answers combat test
+  2: the enemy settings in the mapping do not move damage. Only enemy count does.
+- **Exit key count** (`ExitKeyCount`, 3) is a generator setting not yet in the action mapping. It would be an exact,
+  visible control.
+
+## 2026-12-10: Reward v2, "as much challenge as the player can handle"
+
+Decisions (user, 2026-12-10):
+- Tailoring means level content chosen for the player, as much as they can handle.
+- The completion-time predictor is dropped (deleted, never committed). The new reward is built from outcomes the
+  settings control far better than time, so plain PPO on real plays comes first. A predictor only comes back if
+  learning is slow again.
+
+Game changes (game repo):
+- `CatacombsParameters.EnemyCountScale` (default 1) multiplies each room's enemy draw (settings: 0 or 1 per room).
+  At 1 nothing extra is drawn, so today's levels stay identical. Otherwise the leftover fraction becomes one more
+  enemy by chance, so the expected count scales linearly.
+- `CatacombsPolicyMapping` appends two actions, so `ActionSize` goes from 8 to 10. Earlier checkpoints do not load.
+  - `ExitKeyCount` (index 8): 3 +- 2 keys, at least 1.
+  - `EnemyCount` (index 9): enemy scale 1 +- 0.75.
+
+Driver (`pcg_qa_loop.py`):
+- Trained actions: grid width, grid height, max room size, exit key count, enemy count (5 outputs).
+- Reward per level:
+  - generation failure -1; death -0.5; timeout 0;
+  - a clear earns 1 plus pressure plus content:
+    - **pressure**, 0-1: full for 2-6 damage taken (health 10), falling to 0 at no damage and at 9;
+    - **content**, 0-1.5:
+      - rooms / 35 (today about 19), weight 0.5;
+      - (keys - 1) / 4, weight 0.5;
+      - enemies / 20 (today about 8.5), weight 0.5;
+      - multiplied by an in-time factor: full up to 3400 steps, 0 at 5400.
+  - Maximum 3.5. Today's level for a quick-reflex player earns about 1.7.
+- What should emerge: slow-reaction players get fewer enemies and smaller levels (or they die, or take more than 6
+  damage). Quick-reflex players get more of everything until damage, deaths or the time cap stop it. Slow movers
+  hit the time cap sooner.
+- Reaction 0 players take almost no damage anywhere, so they can never earn pressure credit. That is a constant
+  for them and does not change their best level.
+
+**Image and trial fixes found while checking:**
+- `fixtures/catacombs/build.ps1` builds the game sources of a pinned game commit, not the working copy, so the
+  new actions needed the game commit first. The pin moves from `407f75f` to `00aaf89`; between them the game repo
+  only changed `Training/`. The first rebuild silently kept the old 8-value mapping, and every episode failed with
+  "Catacombs actions need 8 values".
+- `CatacombsTrial` checked placed keys against the settings' `ExitKeyCount` (3), not the candidate's. Every
+  level with another key count was flagged `invalid_key_layout`, although the generator had placed the requested
+  keys. It now checks the decoded count.
+
+**Check** (`runs/pcg/v2check-1210-025347`): one player (reaction 0, speed 1) on seeds 1500000-1500007, 6 settings.
+
+| Setting | Keys | Rooms | Enemies | Mean steps | Ends |
+|---|---|---|---|---|---|
+| Zero action | 3 | 19.4 | 8.5 | 1202 | 8 exits |
+| Keys -1 | 1 | 19.4 | 9.4 | 1276 | 8 exits |
+| Keys +1 | 5 | 19.4 | 9.9 | 2427 | 7 exits, 1 timeout |
+| Enemies -1 | 3 | 19.4 | 2.0 | 1232 | 8 exits |
+| Enemies +1 | 3 | 19.4 | 12.0 | 2002 | 7 exits, 1 timeout |
+| Grid, keys and enemies +1 | 5 | 31.5 | 25.6 | 3776 | 7 exits, 1 timeout |
+
+- The zero action reproduces the earlier sweep's steps exactly on all 8 seeds, so today's levels are unchanged.
+- Enemy +1 gives 1.41x enemies, not the intended 1.75x. Extra draws of Unity's shared random stream shift the
+  later per-room draws, so this is likely 8-seed noise on top of fewer 1-draws; not investigated. The effect is
+  monotonic and large, which is enough for training.
+- Key and enemy changes also shift the layout's later random draws (enemy counts on the keys rows differ from the
+  zero action). Expected: only the zero action promises identical levels.

@@ -161,7 +161,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         var exit = generator.GetComponentInChildren<QaExitZone>();
         gate = exit.GetComponent<ExitKeyGate>();
         if (gate == null) throw new InvalidOperationException("Missing Catacombs key gate for seed " + Seed);
-        requiredKeys = settings.generation.catacombs.ExitKeyCount;
+        // The keys this level asked for: the candidate's decoded count, or the settings' count for the
+        // default level built after a generation failure.
+        requiredKeys = generationFailed ? settings.generation.catacombs.ExitKeyCount : generated.ExitKeyCount;
         invalidKeyLayout = gate.RequiredKeys != requiredKeys;
         // Current generators already tag the exit; add the tag only when it is missing.
         var exitTarget = exit.GetComponent<ModelSensorTarget>() ?? exit.gameObject.AddComponent<ModelSensorTarget>();

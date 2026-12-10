@@ -2,8 +2,9 @@ param([string] $Image = 'qa-catacombs-key-search-local:local')
 $ErrorActionPreference = 'Stop'
 $example = (Resolve-Path "$PSScriptRoot/../..").Path
 $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
-# Game sources for the Player: PCG candidate decoding and chest loot counts need this revision or later.
-$revision = '407f75fe93c86bfcb56226bb59b6556143250843'
+# Game sources for the Player: PCG candidate decoding and chest loot counts need this revision or later;
+# the exit key and enemy count actions (10-value Catacombs action) need 00aaf89 or later.
+$revision = '00aaf89f32cf79512c22220a3b640f10502b2098'
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
