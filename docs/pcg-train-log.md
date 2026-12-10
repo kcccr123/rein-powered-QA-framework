@@ -397,3 +397,47 @@ Next: the 40 training updates already hold 3,840 levels with varied actions and 
 against speed and the three actions on that data shows each action's real effect (including the room size sign)
 and the best setting per speed, with no new runs. That says whether a better optimizer or a better objective is
 needed.
+
+## 2026-12-10: What the size actions do (fit on `runs/pcg/1209-214113`)
+
+Least squares on the run's 3,821 generated levels (3,413 cleared). Inputs: the three actions and log2 of player
+speed. Effects are for +1 action, the top of each range: grid +30%, max room size 10 to 14 tiles.
+
+| Outcome | Grid width +1 | Grid height +1 | Max room size +1 | Half speed |
+|---|---|---|---|---|
+| Rooms (mean 19.6) | +5.6 | +5.9 | **-3.2** | 0 |
+| Floor area the generator fills (`MinFloorTiles`, about 900) | +311 | +307 | **0** | 0 |
+| Clear steps | x1.49 | x1.51 | **x0.88** | x1.60 |
+| Step the exit is first seen | x1.59 | x1.41 | **x0.84** | x1.77 |
+| Step all keys are held | x1.56 | x1.60 | **x0.85** | x1.63 |
+| Steps per room | x1.11 | x1.11 | x1.03 (+-0.03) | x1.58 |
+
+Standard errors are about 0.04 in log2 steps (about 3%).
+
+- **Larger rooms make the level shorter, not bigger.** The floor area to fill is set by the grid alone
+  (`CatacombsPolicyMapping` sets `MinFloorTiles` from the grid area). A larger max room size splits about the same
+  floor into fewer, larger rooms, so there are fewer doorways to find. Time per room barely changes, so total time
+  follows the room count down. Larger rooms also show more at once: the exit is first seen about 16% sooner and the
+  keys are collected about 15% sooner. "Room size" is therefore a fragmentation setting, not a size setting.
+- **The grid is the real size setting.** Both dimensions together multiply clear steps by about 2.25 at +1.
+- **Speed works as expected:** half speed takes about 1.6x the steps.
+- **Seed luck dominates:** the fit explains 15% of the variance in log steps. Clear rate barely depends on the
+  actions (88-89%, slightly lower on larger grids).
+- **The evaluation's "shorter at every speed" was mostly noise.** By this fit the model's evaluation levels (grid
+  about +0.13, room about +0.4) should be slightly longer, not 10-35% shorter. 16 seeds per speed cannot resolve
+  it.
+- `doorways_crossed` is always 0 in Catacombs (the doorway tracker is only set up in Cathedral), so doorways were
+  not measured directly.
+
+**Grid action that puts the typical (geometric mean) clear at 1700 steps**, with room size at 0:
+
+| Speed | Typical clear at zero action | Grid action |
+|---|---|---|
+| 1 | 1246 | +0.38 |
+| 0.75 | 1514 | +0.14 |
+| 0.5 | 1993 | -0.20 |
+
+The geometric mean sits below the median (1630 at speed 1 on the evaluation seeds), so these settings show
+direction and spread more than exact values. The useful spread between fast and slow players is about 0.6 in grid
+action; the PPO model learned 0.13. The effects are real and large enough to condition on. The bottleneck is how
+slowly PPO extracts them from noisy single-level rewards.
