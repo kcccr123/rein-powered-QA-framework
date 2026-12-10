@@ -362,3 +362,38 @@ Game repo `46040be`, all three fixes:
 
 **Not yet measured:** whether the trained model's levels fit each speed better than today's levels. That needs an
 evaluation: the mean action for each profile vs the zero action, on the same seeds, several seeds each.
+
+## 2026-12-10: Evaluation of the size-only model (`runs/pcg/eval-1210-012415`)
+
+Method:
+- Players with speed 1, 0.75 and 0.5 (reaction 0), each with its typical full-history state.
+- Each played the same 16 seeds (1600000-1600015) twice: once with `update-0040`'s mean action, once with the zero
+  action. 96 levels, one suite run.
+
+| Speed | Levels | Reward | Time fit | Clears | Median clear steps | Clears in 1400-2000 | Model - zero, paired |
+|---|---|---|---|---|---|---|---|
+| 1 | today (50x50, room 10) | 1.67 | 0.56 | 14 | 1634 | 4 | |
+| 1 | model (57x51, room 12) | 1.62 | 0.43 | 15 | 1275 | 2 | -0.06 +- 0.21, better on 7/16 |
+| 0.75 | today | 1.70 | 0.53 | 15 | 2056 | 4 | |
+| 0.75 | model (57x49, room 12) | 1.75 | 0.50 | 16 | 1844 | 3 | +0.05 +- 0.20, better on 8/16 |
+| 0.5 | today | 1.50 | 0.32 | 15 | 2883 | 1 | |
+| 0.5 | model (56x48, room 11) | 1.39 | 0.36 | 13 | 1871 | 2 | -0.11 +- 0.23, better on 7/16 |
+
+- **No measurable improvement.** Every paired difference is within one standard error of zero. The three speeds'
+  levels differ by only 1-3 tiles of grid.
+- **Correction to the two run entries above.** They said speed 1 players take about 1000 steps at the zero action.
+  That came from the 8-seed sweep, which happened to have short levels. On 32 seeds (seed spread) and these 16, the
+  zero action gives about 1630 for speed 1, already in the band. Speed 0.5 takes about 2900 and needs smaller
+  levels. So the right conditioning is about 0 for fast players and smaller for slow ones, not larger levels for
+  fast players.
+- **A larger max room size may make levels shorter.** At all three speeds, the model's levels (slightly wider grid,
+  room size 10 to 11-12) had fewer median steps than today's: 1634 to 1275, 2056 to 1844, 2883 to 1871. Fewer,
+  larger rooms may mean fewer doors to find. This is 16 seeds per speed and not tested separately.
+- **The main limit is sample efficiency.** The effects that matter (about 2x in steps between speeds, a few tiles
+  of grid) are smaller than the single-level noise. PPO's per-update gradient from 48 noisy rewards moved the
+  policy slowly and partly in the wrong direction.
+
+Next: the 40 training updates already hold 3,840 levels with varied actions and player speeds. Fitting steps
+against speed and the three actions on that data shows each action's real effect (including the room size sign)
+and the best setting per speed, with no new runs. That says whether a better optimizer or a better objective is
+needed.
