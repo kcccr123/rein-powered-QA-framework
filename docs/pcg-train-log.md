@@ -194,6 +194,7 @@ The same 32 seeds played with three settings: zero action, smallest grid (grid a
    separate agents. Check they give clearly different players on fixed levels, the way grid size gave clearly
    different lengths. This includes test 1 of the combat plan above.
 2. **Player state logic** in the driver: a deterministic summary of each player's last N rounds (decision 4).
+   Done 2026-12-09 as a module; wiring it into the driver is step 4 (see below).
 3. **Players that change over a session.** The frozen QA agent never improves, so a player's state only drifts with
    noise. Schedule skill changes (e.g. combat skill rising every few rounds) so the model sees players who improve
    or struggle.
@@ -241,3 +242,51 @@ levels, slower on the other half): it reshuffles the path rather than making a w
   harsher players or levels.
 - The combat result settles test 1 of the combat plan: the zero damage earlier came from a perfect reflex fighter.
   Damage now varies with the player; whether it varies with the enemy settings (test 2) is still open.
+
+## 2026-12-09: Player state (next work, step 2)
+
+Code: `Training/player_state.py` in the game repo (tests in `test_player_state.py`). It is not wired into the
+driver yet; that is step 4. A `Player` keeps its hidden profile and every round it played. Its state is computed
+from the last 4 rounds (`history_rounds`), with each feature mapped to [-1, 1]:
+
+| Feature | Computed from the evidence | Measures |
+|---|---|---|
+| `move_rate` | median over rounds of distance moved per step / 0.4 (full speed 4 units/s x 0.1 s) | pace |
+| `hit_rate` | total damage taken / total enemy attacks started (pooled over rounds) | reaction |
+| `clear_rate` | fraction of rounds that reached the exit | survival |
+| `history` | rounds available / 4 | how much to trust the rest |
+
+A feature with no data yet sits at 0, so a fresh player is `[0, 0, 0, -1]`. A level with no steps played (failed
+generation, too few keys) is not a round. All four can be computed for a human in the showcase game (distance per
+second / move speed for `move_rate`); that game will need the same logic in C#.
+
+**Why these measures** (checked on runs that already existed; no new runs):
+
+- **Steps per room leaks the level.** For the same default player on the same 32 seeds
+  (`runs/pcg/seeds-1207-140639`), the median was 45 steps per room on the small grid vs 87 on the zero action and 85
+  on the large grid. One level's value also swings widely (sd of log about 0.6, i.e. +-60%). Steps per viewed cell
+  and steps per grid area did no better. Per-level seed luck is as large as the whole gap between speed 1 and 0.5,
+  so no level-only normalizer was used.
+- **Distance per step does not leak the level.** Same player, same seeds: 0.31 / 0.33 / 0.34 units per step on
+  the small / zero / large grids. Across players (`runs/pcg/players-1207-160421`) it was 0.354 / 0.261 / 0.183 at
+  speed 1 / 0.75 / 0.5, and the per-level ranges did not overlap (0.31-0.38, 0.23-0.28, 0.18-0.19). It needs no
+  new evidence: each step's position is already recorded in `movement`.
+- **Damage per enemy attack is independent of speed and enemy count.** Pooled over 8 levels: 0.00-0.19 at reaction
+  0 or 0.3, and 0.46-0.58 at 0.6 or 1.0, at every speed.
+
+**Replaying the player sweep through the state** (each profile's 8 levels in seed order):
+
+- `move_rate` separates the three speeds from round 1 (+0.89 / +0.40 / -0.05) and stays there.
+- `hit_rate` needs a few rounds. After round 1 it is noisy: a slow reactor's first level may have no hits. After
+  round 4 every fast reactor (reaction 0 or 0.3) sits at -0.78 or below and every slow one (0.6 or 1.0) at +0.14 or
+  above. The window over rounds 5-8 is closer (-0.58 to -0.90 vs -0.23 to -0.03) but still apart. It only reaches
+  about +0.5, because at most about 60% of enemy attacks land.
+- `clear_rate` dips only on the timeouts and the 2 deaths.
+
+**Still open:**
+
+- The reward. The state now says how fast a player is, so a fixed completion-time target per player becomes a
+  learnable task: a slow player needs a smaller level to land in the band. Whether the target is fixed (e.g.
+  1700 steps for everyone) or relative to the player's pace is decision 5.
+- Reaction does not change completion time, so with a time-only reward `hit_rate` cannot affect the level. It
+  matters once damage or death enters the reward, or once the enemy settings are shown to change damage (test 2).
