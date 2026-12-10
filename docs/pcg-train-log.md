@@ -330,3 +330,35 @@ Likely fixes, in order:
 1. Train only the size actions (grid width, grid height, room size) and hold the other five at 0.
 2. Start with less spread, or use a higher learning rate.
 3. Run more updates.
+
+## 2026-12-10: Size-only run (`runs/pcg/1209-214113`)
+
+Game repo `46040be`, all three fixes:
+- The model outputs only grid width, grid height and room size. The driver sets the other five actions to 0, so
+  the exported ONNX has 3 outputs and deployment must place them the same way.
+- `log_std_init` -1.0 (spread about 0.37).
+- 40 updates, about 5-6 minutes each. ONNX exported.
+
+**Model mean action by state** (from the probe of typical states):
+
+| State | Update 10 grid / room | Update 20 grid / room | Update 40 grid (width, height) / room |
+|---|---|---|---|
+| Fresh player | 0.00 / -0.13 | -0.09 / -0.01 | -0.11 (-0.36, +0.13) / -0.20 |
+| Speed 1 | +0.11 / +0.27 | +0.15 / +0.21 | +0.26 (+0.49, +0.03) / +0.52 |
+| Speed 0.75 | +0.09 / +0.23 | +0.12 / +0.17 | +0.19 (+0.44, -0.05) / +0.45 |
+| Speed 0.5 | +0.07 / +0.18 | +0.10 / +0.13 | +0.13 (+0.38, -0.13) / +0.37 |
+
+- **Conditioning is in the right direction and growing.** The fast-slow gap in mean grid action was 0.04 at update
+  10, 0.05 at 20 and 0.13 at 40. Room size shows the same order (+0.52 vs +0.37). Fast players get the largest
+  levels, which they need: about 1000 steps at the zero action is below the band.
+- **The level is still too large for slow players.** Slow players were already in the band near the zero action,
+  but every known state gets larger rooms and wider grids. The model learned the order but not yet the right level
+  for each group.
+- **Grid height barely moves** (+0.13 to -0.13) and only width tracks speed. Width and height probably do the same
+  job, so either one can carry it.
+- **The action spread stayed at 0.36**, and the reward did not clearly rise: 1.41-1.66 per update, about 1.53 over
+  both the first and the last five. Per-update reward cannot show whether the conditioned levels are better: it mixes
+  fresh and partial histories with seed noise.
+
+**Not yet measured:** whether the trained model's levels fit each speed better than today's levels. That needs an
+evaluation: the mean action for each profile vs the zero action, on the same seeds, several seeds each.
