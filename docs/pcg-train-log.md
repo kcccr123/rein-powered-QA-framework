@@ -290,3 +290,43 @@ second / move speed for `move_rate`); that game will need the same logic in C#.
   1700 steps for everyone) or relative to the player's pace is decision 5.
 - Reaction does not change completion time, so with a time-only reward `hit_rate` cannot affect the level. It
   matters once damage or death enters the reward, or once the enemy settings are shown to change damage (test 2).
+
+## 2026-12-09: First player-conditioned run (`runs/pcg/1209-194109`, step 4)
+
+Driver (game repo `ace4c5b`):
+- 48 persistent players (12 profiles x 4 copies). Each update, a player's state picks one setting, which is played
+  on 2 seeds (96 levels per update).
+- The player's reward is the mean of those 2 level scores, with the same 1400-2000 step band for everyone.
+- Histories restart every 5 updates. PPO batch size 24, `gamma` 0.
+- A 1-update dry run (`1209-193540`) confirmed every level ran with its player's profile (96 of 96 match).
+
+20 updates, about 5 minutes each.
+
+- **The reward did not clearly rise:** 1.45-1.57 over updates 1-15 and 1.53-1.62 over 16-20. One update's mean
+  moves about +-0.05 by chance.
+- **Sampled actions are too noisy to read per update.** Each speed group's mean grid action moves about +-0.15 by
+  chance, and median steps for half-speed players ranged from 1258 to 2974 between updates.
+- **The model's mean action** (`update-0020`, typical states from the sweep replay):
+
+  | State | Grid (mean of width, height) | Room size | Hallway width |
+  |---|---|---|---|
+  | Fresh player | +0.08 | -0.17 | +0.28 |
+  | Speed 1 | -0.16 | +0.24 | -0.29 |
+  | Speed 0.75 | -0.21 | +0.20 | -0.39 |
+  | Speed 0.5 | -0.25 | +0.16 | -0.46 |
+
+  At update 1 all three were about +0.03; at update 10, -0.14 / -0.15 / -0.16.
+- **Conditioning has started, in the right direction, but it is tiny.** Slower players get smaller grids and
+  narrower hallways. The gap from speed 1 to 0.5 is only 0.09 in grid action, about 3% of grid size. The fresh
+  state is treated differently from every known state.
+- **The shared shift is partly wrong for fast players.** Speed 1 players clear the zero-action level in about 1000
+  steps, below the band, so they need larger grids (about +0.8 by the seed-spread numbers), not -0.16. Slow players
+  (about 1660 at zero action) are already in the band near 0.
+- **The action spread never narrowed** (std 0.59-0.61 for all 8 actions), so the model is still mostly exploring.
+  Five of the eight actions (treasure, enemy sight, chase, spacing, hallway) barely change completion time. They
+  add noise to every sample without being able to earn reward.
+
+Likely fixes, in order:
+1. Train only the size actions (grid width, grid height, room size) and hold the other five at 0.
+2. Start with less spread, or use a higher learning rate.
+3. Run more updates.
