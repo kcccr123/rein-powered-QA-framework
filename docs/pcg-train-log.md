@@ -701,3 +701,18 @@ until the level times out.
 - Arenas are almost never placed (0-0.5 per level, usually 0 for slow players). The arena reward is too small
   against the timeout and death risk, and the QA agent rarely enters arenas anyway.
 - Next: a bigger arena reward, a penalty for timing out in an arena, or keys behind arenas.
+
+## 2026-12-12: Phase 1 retrain with a bigger arena reward
+
+**Change:** reward `arenas` 0.5 -> 1.5 (0.75 per cleared arena, up to 2), so two cleared arenas pay more than full
+kill credit. Everything else as in the first phase 1 run. Fresh start, not resumed.
+
+**Result** (run `runs/pcg/1212-110518`, 40 updates, about 6-9 min each)
+
+- Mean reward about 1.53 over updates 1-10 and about 1.67 over 31-40 (not comparable with the first run's totals,
+  since arenas pay more). Clear rate 0.79-0.88, deaths 0.00-0.06, content about 0.27 -> 0.45.
+- Arenas now follow reaction speed (last 5 updates, per level): 0 s reaction 1.5-1.8 placed, about 1 cleared;
+  0.3 s 1.2-1.5 placed, 0.3-0.7 cleared; 0.6 s and 1.0 s 0.0-0.6 placed, about 0.1 cleared.
+- Enemy count still follows reaction: about 12 for fast players, 3-9 for slow ones.
+- Weak spots: the QA agent still skips arenas that don't block a key (about 1 of 1.6 entered for fast players);
+  r0.3-s0.5 gets 1.2 arenas but clears 0.3; the slowest players have the lowest reward (about 1.0).
