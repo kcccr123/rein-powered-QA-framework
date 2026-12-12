@@ -543,3 +543,54 @@ Driver (`pcg_qa_loop.py`):
   monotonic and large, which is enough for training.
 - Key and enemy changes also shift the layout's later random draws (enemy counts on the keys rows differ from the
   zero action). Expected: only the zero action promises identical levels.
+
+## Challenge-reward run (`runs/pcg/1210-025706`)
+
+40 updates, reward v2, 5 trained actions (grid width, grid height, max room size, exit keys, enemy count), 48
+players, 96 levels per update, about 4.8 min per update.
+
+- Mean reward rose from about 1.8 (updates 1-5) to 2.0-2.2 (updates 36-40). Update 40 hit 2.24, clear 0.95.
+  Content went from 0.59 to about 0.78; pressure stayed near 0.4. Generation failures stayed at 0-2 per 96.
+- Action std fell from 0.37 to 0.36, so the policy is still exploring at nearly the starting width.
+
+**Per reaction time, early = updates 1-5, late = updates 36-40** (levels the players actually got):
+
+| Reaction | Phase | Reward | Death | Damage | Rooms | Keys | Enemies | Median steps |
+|---|---|---|---|---|---|---|---|---|
+| 0 | early | 1.63 | 0.00 | 0.1 | 19.7 | 3.1 | 8.6 | 1954 |
+| 0 | late | 1.94 | 0.00 | 0.3 | 22.4 | 4.2 | 12.8 | 2256 |
+| 0.3 | early | 1.58 | 0.00 | 0.4 | 19.3 | 2.9 | 7.9 | 1616 |
+| 0.3 | late | 1.92 | 0.00 | 0.5 | 23.8 | 4.4 | 14.5 | 2242 |
+| 0.6 | early | 2.20 | 0.04 | 4.4 | 19.1 | 3.2 | 8.3 | 1827 |
+| 0.6 | late | 2.27 | 0.03 | 3.5 | 18.6 | 4.0 | 7.3 | 1928 |
+| 1.0 | early | 1.96 | 0.14 | 4.8 | 19.3 | 2.9 | 7.5 | 1392 |
+| 1.0 | late | 2.01 | 0.11 | 5.0 | 19.3 | 3.8 | 7.8 | 1656 |
+
+**Final policy's mean action at each profile's average late state** (columns: grid w, grid h, room, keys, enemies):
+
+| Profile | State [move, hit, clear, history] | Grid w | Grid h | Room | Keys | Enemies |
+|---|---|---|---|---|---|---|
+| r0 s1 | [0.55, -0.62, 0.65, 0.4] | -0.12 | +0.20 | -0.77 | +0.77 | +0.44 |
+| r0 s0.5 | [-0.11, -0.45, 0.68, 0.4] | -0.10 | +0.19 | -0.65 | +0.63 | +0.43 |
+| r0.3 s1 | [0.57, -0.68, 0.68, 0.35] | -0.13 | +0.22 | -0.84 | +0.80 | +0.50 |
+| r0.3 s0.5 | [-0.11, -0.74, 0.52, 0.4] | -0.08 | +0.27 | -0.83 | +0.62 | +0.62 |
+| r0.6 s1 | [0.52, -0.08, 0.68, 0.38] | -0.12 | +0.00 | -0.28 | +0.64 | +0.01 |
+| r0.6 s0.5 | [-0.09, 0.15, 0.72, 0.38] | -0.10 | -0.04 | -0.07 | +0.47 | -0.08 |
+| r1 s1 | [0.59, -0.06, 0.4, 0.4] | -0.10 | -0.04 | -0.15 | +0.52 | -0.08 |
+| r1 s0.5 | [-0.12, 0.16, 0.58, 0.4] | -0.08 | -0.06 | +0.01 | +0.39 | -0.12 |
+| fresh | [0, 0, 0, -1] | -0.09 | +0.02 | -0.41 | +0.29 | +0.19 |
+
+- **First clear tailoring.** The policy splits on hit rate. Players who dodge (hit rate about -0.7) get more
+  enemies (+0.5), smaller max rooms (-0.8, which means more rooms) and more keys (+0.8). Players who get hit (hit
+  rate about 0) get no extra enemies, today's room size and fewer extra keys. In delivered levels: 13-15 enemies vs
+  7-8, and 22-24 rooms vs 19.
+- **Speed matters less.** Slow movers get fewer extra keys (+0.6 vs +0.8) and slightly less room shrinking, as the
+  time cap predicts. The gap is small.
+- Grid size is barely used (-0.1 width, +0.2 height for dodgers). Shrinking max room size is the cheaper way to add
+  rooms, since it does not add steps (fit above: x0.88 steps per +1).
+- Slow-reaction players already sit in the 2-6 damage band at today's enemy count, so the policy left enemies alone
+  for them. Their deaths (0.11 for reaction 1) did not go down.
+- Quick-reaction players still take under 1 damage with 13-15 enemies, so they earn no pressure credit. Enemies
+  are at 0.65-0.75 of the 20 cap; more enemies would add content but not pressure.
+- Keys rose for everyone, including the fresh state. Keys are content with little risk, so this part is more "add
+  keys" than tailoring.
