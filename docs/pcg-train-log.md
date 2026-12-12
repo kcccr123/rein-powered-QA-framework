@@ -594,3 +594,84 @@ players, 96 levels per update, about 4.8 min per update.
   are at 0.65-0.75 of the 20 cap; more enemies would add content but not pressure.
 - Keys rose for everyone, including the fresh state. Keys are content with little risk, so this part is more "add
   keys" than tailoring.
+
+## 2026-12-12: New Catacombs generator settings (game repo, no training yet)
+
+The model's 5 actions and 4 inputs were too narrow, so before redesigning them the generator gained new settings
+for arenas, puzzle rooms and monsters. They were built on `catacombs-sealed-rooms` (branched off `main` at
+`3bc8d08`, pushed, so they can be tried in InitialGenerationScene) and merged into `pcg-training-loop-mac` as
+`3109f58`. All the new settings are in `CatacombsParameters` and none is a model action yet. With every new
+setting at its default, all 200 checked layouts are identical to before.
+
+**Settings**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PuzzleRoomCount` | 0 | Puzzle set rooms per level. Each is a square room with exactly two 1-tile doorways, an entrance and an exit straight across from it. Both close behind the player (the Hell arena barrier) until the lever is pulled. |
+| `PuzzleRoomSize` | 5 (min 5) | Side length of a puzzle set room. |
+| `ArenaRoomCount` | 0 | Optional arenas: existing rooms with 1-2 doorways and sides of at least `ArenaRoomMinSize`. The doorways close on entry, champions spawn, and the room reopens when they die. Was `SealedRoomCount`. |
+| `ArenaRoomMinSize` | 6 | Smallest side an arena may have. Was `SealedRoomMinSize`. |
+| `ArenaEnemyMin` / `ArenaEnemyMax` | 1 / 3 | Champions per arena. |
+| `ArenaCoverCrates` | 4 | Breakable crates per arena, for cover against shots. |
+| `ArenaBasicEnemies` | off | Training curriculum: arenas spawn the settings' original Enemy instead of the champions. |
+| `ArenaBasicEnemyHealth` | 7 | Health of each arena Enemy when `ArenaBasicEnemies` is on. The champions average 7 (Imp 5, Brute 10, Caster 6); the original Enemy prefab has 3. |
+| `ImpWeight` / `BruteWeight` / `CasterWeight` | 0 | Monster mix for ordinary rooms and arena champions. All 0 keeps the settings' enemy list and the arenas' fixed champion rotation. |
+| `EnemyWindupScale` | 1 (0.25-3) | Multiplies every Catacombs enemy's attack windup, champions included. Below 1 gives the player less time to react. |
+
+Monsters (from main's hell-level PR): Ash Imp (2 HP, 0.25 s windup, fast), Cinder Brute (7 HP, 1.5 damage, 0.85 s),
+Ember Caster (3 HP, ranged, 0.65 s). The original Enemy has 3 HP and a 0.4 s windup.
+
+**How the rooms are made**
+
+- **Arenas** are chosen after the boss and spawn rooms. Two-doorway rooms are tried first. A room is kept only if
+  the exit, and enough rooms for every key, are still reachable without entering any arena. Rooms behind an arena
+  form an optional branch, and no key is placed in or behind one.
+- **Puzzle set rooms** replaced the first version, which turned existing rooms into puzzle rooms; that version did
+  not work properly in play. A set room is carved during the room-splitting step. Its lever tile is chosen there,
+  one tile in from the walls and off the line between the doorways. The room beyond its exit is the only room that
+  branches off it. Hallways and the rooms added to fill empty space may not open a third way in. If a layout ends
+  up with fewer puzzle rooms than asked for, it is regenerated (with a fallback warning). A pulled lever always
+  reopens the room, so keys and the exit may lie beyond one.
+
+**Checks** (editor scripts `CatacombsSealedRoomVerification` and `CatacombsSealedRoomPlayVerification`; 200 seeds;
+same results on both branches)
+
+| Arenas, puzzle rooms asked | Arenas per level | Puzzle rooms per level | Keys per level | Keys only reachable through a puzzle room |
+|---|---|---|---|---|
+| 1, 0 | 1.00 | 0 | 3.00 | 0 |
+| 2, 0 | 2.00 | 0 | 3.00 | 0 |
+| 3, 0 | 2.90 | 0 | 3.00 | 0 |
+| 0, 1 | 0 | 1.00 | 3.00 | 130 of 600 |
+| 0, 2 | 0 | 2.00 | 3.00 | 206 of 600 |
+| 0, 3 | 0 | 3.00 | 3.00 | 263 of 600 |
+| 2, 2 | 1.84 | 2.00 | 3.00 | 185 of 600 |
+
+- **Puzzle rooms:** every one has the set size, exactly two 1-tile doorways straight across from each other, and
+  the lever in the right place. Arenas never block the exit or a key.
+- **Play mode** (InitialGenerationScene, 12 levels with 1 arena and 2 puzzle rooms each):
+  - All 12 arenas and 24 puzzle rooms start open, close on entry, and reopen once cleared or solved.
+  - Each single-weight monster mix spawns only that monster, in rooms and arenas, with windups halved at scale 0.5.
+  - With `ArenaBasicEnemies` on, 27 arena enemies were all the original Enemy at 7 HP.
+- **Not checked:** the play check moves the player into rooms directly. It does not show that the QA agent can walk
+  in, reach the lever, or beat the new monsters.
+
+**Training plan (decided 2026-12-12)**
+
+The QA agent cannot fight the new monsters yet, so training runs in two phases:
+
+1. **Phase 1:** `ArenaBasicEnemies` on, monster weights 0, windup scale 1. The QA agent learns navigation, keys,
+   puzzle rooms and arena lockdowns against the original Enemy. The monster settings stay out of the PCG model's
+   actions, or are fixed at neutral, so it doesn't learn preferences for settings that do nothing yet.
+2. **Phase 2:** continue from the phase 1 checkpoints. Raise the Imp, Brute and Caster weights gradually while
+   keeping some original enemies in the mix, then turn `ArenaBasicEnemies` off. Train the QA agent first and the
+   PCG model after it, since the PCG reward depends on how well the agent plays. Expect a dip at the Ember Caster,
+   because phase 1 never teaches dodging shots or using cover.
+
+**Open items**
+
+- The trial's player measures count enemies when the level loads, so they miss arena champions, which only spawn on
+  entry.
+- New player measures and a model redesign: new inputs and actions for these settings, and a reward that doesn't
+  pay for keys or rooms by themselves.
+- Hell level verification fails on `pcg-training-loop-mac` (null player in `QaExitZone.Interact`). This was already
+  failing before these changes, and the same check passes on `main`.
