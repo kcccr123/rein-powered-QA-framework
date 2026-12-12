@@ -3,8 +3,9 @@ $ErrorActionPreference = 'Stop'
 $example = (Resolve-Path "$PSScriptRoot/../..").Path
 $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # Game sources for the Player: PCG candidate decoding and chest loot counts need this revision or later;
-# the exit key and enemy count actions (10-value Catacombs action) need 00aaf89 or later.
-$revision = '00aaf89f32cf79512c22220a3b640f10502b2098'
+# the exit key and enemy count actions need 00aaf89 or later; phase 1 (arena actions, the 20-feature player
+# state measures, basic-enemy arenas) needs f00903a or later.
+$revision = 'f00903ad3b7eec0aa0b41f472f446cefbfaa529a'
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -95,6 +96,13 @@ try {
         public string player_id;
         public float player_reaction_seconds, player_move_speed_scale;
         public int attacks_withheld;
+        public float damage_threatened;
+        public int enemies_engaged, enemies_seen, rooms_visited;
+        public float path_shortest, path_walked;
+        public int puzzle_rooms;
+        public float puzzle_par_seconds, puzzle_seconds, health_left_fraction;
+        public int arenas, arenas_entered, arenas_cleared, arena_enemies_spawned;
+        public string death_place;
 '@
 
     $unity = 'C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe'

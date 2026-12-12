@@ -42,7 +42,6 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private TreasureChest[] chests;
     private int looseLootSpawned;
     private EnemyBrain[] enemies;
-    private string[] enemyStates;
     private int enemyAttacksStarted;
     private float enemyEngagedSeconds;
 
@@ -79,7 +78,34 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         public float late_key_search_separation;
         public float[] policy_action_std;
         public float[] return_policy_action_std, stalled_key_search_policy_action_std;
+        // Curriculum phase 1: arenas spawn the original Enemy at this health instead of the Hell champions.
+        public bool arena_basic_enemies;
+        public float arena_basic_enemy_health;
     }
+    private bool arenaBasicEnemies;
+    private float arenaBasicEnemyHealth;
+
+    // Player-state measures (Training/player_state.py in the game repo). Enemies include arena monsters,
+    // which only spawn when their arena starts.
+    private const float EnemySightDistance = 10f;   // Catacombs EnemySightRange: enemies and player see as far
+    private const float PuzzleParSeconds = 10f;     // a lever room: walk to the lever and pull it
+    private readonly List<EnemyBrain> trackedEnemies = new();
+    private readonly Dictionary<EnemyBrain, string> trackedStates = new();
+    private readonly HashSet<EnemyBrain> engagedEnemies = new(), seenEnemies = new();
+    private float damageThreatened;
+    private BossRoomEncounter[] encounters;
+    private bool[] encounterStarted;
+    private int arenasEntered, arenaEnemiesSpawned;
+    private Room[] rooms;
+    private Bounds[] roomBounds;
+    private readonly HashSet<int> visitedRooms = new();
+    private PuzzleRoom[] puzzles;
+    private bool[] puzzleLocked;
+    private float puzzleSeconds, puzzleParSeconds;
+    private readonly HashSet<Vector2Int> floorCells = new();
+    private Vector3 lastPosition, lastObjective;
+    private float walked, walkedToObjective, shortestToObjective;
+    private int sightCheckStep;
 
     private void Awake()
     {
@@ -114,6 +140,8 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             stalledSearchActionStd = ReadOptionalActionStd(parameters.stalled_key_search_policy_action_std,
                 "stalled_key_search_policy_action_std");
             candidates = parameters.candidates ?? Array.Empty<Candidate>();
+            arenaBasicEnemies = parameters.arena_basic_enemies;
+            arenaBasicEnemyHealth = parameters.arena_basic_enemy_health;
         }
 
         PolicyActionStd = searchActionStd;
@@ -137,6 +165,11 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             candidate = candidates[episodeIndex];
             Seed = candidate.seed;
             parametersForSeed = CatacombsPolicyMapping.Parameters(Seed, candidate.action, settings);
+            if (arenaBasicEnemies)
+            {
+                parametersForSeed.Catacombs.ArenaBasicEnemies = true;
+                if (arenaBasicEnemyHealth > 0f) parametersForSeed.Catacombs.ArenaBasicEnemyHealth = arenaBasicEnemyHealth;
+            }
         }
         else
         {
@@ -176,7 +209,6 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             if (!(pickup.Item is KeyDefinition)) looseLootSpawned++;
         chests = generator.GetComponentsInChildren<TreasureChest>();
         enemies = generator.GetComponentsInChildren<EnemyBrain>();
-        enemyStates = new string[enemies.Length];
         enemyAttacksStarted = 0;
         enemyEngagedSeconds = 0f;
         actor = generator.Player.GetComponent<QaPlayerController>();
@@ -203,8 +235,100 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             gateRecoveryAttempts = 0;
             actor.ItemCollected += RememberPickup;
         }
+        BeginMeasures();
         actor.BeginTest();
         return actor;
+    }
+
+    private void BeginMeasures()
+    {
+        trackedEnemies.Clear();
+        trackedStates.Clear();
+        engagedEnemies.Clear();
+        seenEnemies.Clear();
+        trackedEnemies.AddRange(enemies);
+        damageThreatened = 0f;
+        encounters = generator.GetComponentsInChildren<BossRoomEncounter>();
+        encounterStarted = new bool[encounters.Length];
+        arenasEntered = arenaEnemiesSpawned = 0;
+        rooms = generator.GetComponentsInChildren<Room>();
+        roomBounds = new Bounds[rooms.Length];
+        for (int i = 0; i < rooms.Length; i++)
+        {
+            // Room transforms sit at the floor's centre; tiles are 1 unit, so the floor spans size x size.
+            Vector2Int size = rooms[i].GeneratedSize;
+            roomBounds[i] = new Bounds(rooms[i].transform.position, new Vector3(size.x, 20f, size.y));
+        }
+        visitedRooms.Clear();
+        puzzles = generator.GetComponentsInChildren<PuzzleRoom>();
+        puzzleLocked = new bool[puzzles.Length];
+        puzzleSeconds = puzzleParSeconds = 0f;
+        floorCells.Clear();
+        foreach (Transform tile in generator.GetComponentsInChildren<Transform>())
+            if (tile.CompareTag("Floor")) floorCells.Add(Cell(tile.position));
+        lastPosition = lastObjective = actor.transform.position;
+        walked = walkedToObjective = shortestToObjective = 0f;
+        sightCheckStep = 0;
+        actor.ItemCollected += ReachObjective;
+    }
+
+    private static Vector2Int Cell(Vector3 position) => new(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.z));
+
+    // An exit key is an objective: the route so far counts toward path efficiency.
+    private void ReachObjective(QaLootPickup pickup)
+    {
+        if (pickup.Item is KeyDefinition) MarkObjective();
+    }
+
+    private void MarkObjective()
+    {
+        Vector3 position = actor.transform.position;
+        shortestToObjective += ShortestRoute(lastObjective, position);
+        walkedToObjective = walked;
+        lastObjective = position;
+    }
+
+    // Shortest walk over the level's floor tiles (8-way, no corner cutting), Dijkstra on the tile grid.
+    // Falls back to the straight line when either end is off the floor.
+    private float ShortestRoute(Vector3 from, Vector3 to)
+    {
+        Vector2Int start = NearestFloor(Cell(from)), goal = NearestFloor(Cell(to));
+        float straight = Vector2.Distance(new Vector2(from.x, from.z), new Vector2(to.x, to.z));
+        if (!floorCells.Contains(start) || !floorCells.Contains(goal)) return straight;
+        var distance = new Dictionary<Vector2Int, float> { [start] = 0f };
+        var open = new SortedSet<(float, int, int)> { (0f, start.x, start.y) };
+        var steps = new[] { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1),
+                            new Vector2Int(1, 1), new Vector2Int(1, -1), new Vector2Int(-1, 1), new Vector2Int(-1, -1) };
+        while (open.Count > 0)
+        {
+            var (cost, x, y) = open.Min;
+            open.Remove(open.Min);
+            var cell = new Vector2Int(x, y);
+            if (cell == goal) return cost;
+            if (cost > distance[cell]) continue;
+            foreach (Vector2Int step in steps)
+            {
+                Vector2Int next = cell + step;
+                if (!floorCells.Contains(next)) continue;
+                bool diagonal = step.x != 0 && step.y != 0;
+                if (diagonal && (!floorCells.Contains(new Vector2Int(next.x, cell.y)) || !floorCells.Contains(new Vector2Int(cell.x, next.y))))
+                    continue;
+                float nextCost = cost + (diagonal ? 1.41421356f : 1f);
+                if (distance.TryGetValue(next, out float known) && known <= nextCost) continue;
+                distance[next] = nextCost;
+                open.Add((nextCost, next.x, next.y));
+            }
+        }
+        return straight;
+    }
+
+    private Vector2Int NearestFloor(Vector2Int cell)
+    {
+        if (floorCells.Contains(cell)) return cell;
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                if (floorCells.Contains(cell + new Vector2Int(dx, dy))) return cell + new Vector2Int(dx, dy);
+        return cell;
     }
 
     private static Vector2? ReadOptionalActionStd(float[] deviation, string parameter)
@@ -227,20 +351,74 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         }
     }
 
-    // Enemy behaviour is not in the player's metrics; sample each brain's state per physics step.
+    // Enemy behaviour and the player-state measures are not in the player's metrics; sample them per physics step.
     private void ObserveEnemies()
     {
         if (enemies == null || actor == null || !actor.EpisodeActive) return;
-        bool chasing = false;
-        for (int i = 0; i < enemies.Length; i++)
+        // Arena monsters spawn when their arena starts: track them from then on.
+        for (int i = 0; i < encounters.Length; i++)
         {
-            if (enemies[i] == null) continue;
-            string state = enemies[i].StateName;
-            if (state == "Chase" || state == "Attack") chasing = true;
-            if (state == "Attack" && enemyStates[i] != "Attack") enemyAttacksStarted++;
-            enemyStates[i] = state;
+            if (encounterStarted[i] || encounters[i] == null || encounters[i].State == BossRoomEncounter.EncounterState.Waiting) continue;
+            encounterStarted[i] = true;
+            arenasEntered++;
+            foreach (QaEnemy boss in encounters[i].Bosses)
+            {
+                if (boss == null || !boss.TryGetComponent(out EnemyBrain brain)) continue;
+                trackedEnemies.Add(brain);
+                arenaEnemiesSpawned++;
+            }
+        }
+
+        Vector3 position = actor.transform.position;
+        bool checkSight = ++sightCheckStep % 5 == 0;   // line-of-sight rays five times a second
+        bool chasing = false;
+        foreach (EnemyBrain enemy in trackedEnemies)
+        {
+            if (enemy == null) continue;
+            string state = enemy.StateName;
+            trackedStates.TryGetValue(enemy, out string previous);
+            if (state == "Chase" || state == "Attack")
+            {
+                chasing = true;
+                engagedEnemies.Add(enemy);
+                seenEnemies.Add(enemy);   // an enemy fighting the player has been seen
+            }
+            if (state == "Attack" && previous != "Attack")
+            {
+                enemyAttacksStarted++;
+                damageThreatened += enemy.AttackDamage;
+            }
+            trackedStates[enemy] = state;
+            if (checkSight && !seenEnemies.Contains(enemy) && InSight(position, enemy.transform.position))
+                seenEnemies.Add(enemy);
         }
         if (chasing) enemyEngagedSeconds += Time.fixedDeltaTime;
+
+        for (int i = 0; i < rooms.Length; i++)
+        {
+            Bounds bounds = roomBounds[i];
+            if (rooms[i] != null && bounds.Contains(new Vector3(position.x, bounds.center.y, position.z))) visitedRooms.Add(i);
+        }
+        for (int i = 0; i < puzzles.Length; i++)
+        {
+            if (puzzles[i] == null || !puzzles[i].IsLocked) continue;
+            if (!puzzleLocked[i]) puzzleParSeconds += PuzzleParSeconds;
+            puzzleLocked[i] = true;
+            puzzleSeconds += Time.fixedDeltaTime;
+        }
+        walked += Vector2.Distance(new Vector2(lastPosition.x, lastPosition.z), new Vector2(position.x, position.z));
+        lastPosition = position;
+    }
+
+    // Within sight distance with nothing solid in between (enemy and player colliders are triggers).
+    private static bool InSight(Vector3 from, Vector3 to)
+    {
+        Vector3 eye = from + Vector3.up * 0.6f, target = to + Vector3.up * 0.6f;
+        Vector3 delta = target - eye;
+        float distance = delta.magnitude;
+        if (distance > EnemySightDistance) return false;
+        // Stop half a unit short, so the enemy's own body never counts as cover.
+        return distance < 0.6f || !Physics.Raycast(eye, delta / distance, distance - 0.5f, ~0, QueryTriggerInteraction.Ignore);
     }
 
     // A slower player swings only after an enemy has been in reach for reactionSteps steps in a row.
@@ -248,7 +426,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     {
         if (reactionSteps <= 0) return true;
         bool inReach = false;
-        foreach (var enemy in enemies)
+        foreach (var enemy in trackedEnemies)   // arena monsters included once their arena starts
         {
             if (enemy == null) continue;
             Vector3 offset = enemy.transform.position - actor.transform.position;
@@ -485,6 +663,25 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.player_reaction_seconds = reactionSteps * QaPlayerController.StepDurationSeconds;
         report.evidence.player_move_speed_scale = MoveSpeedScale;
         report.evidence.attacks_withheld = attacksWithheld;
+
+        // Player-state measures.
+        if (report.evidence.reached_exit) MarkObjective();
+        report.evidence.damage_threatened = damageThreatened;
+        report.evidence.enemies_engaged = engagedEnemies.Count;
+        report.evidence.enemies_seen = seenEnemies.Count;
+        report.evidence.rooms_visited = visitedRooms.Count;
+        report.evidence.path_shortest = shortestToObjective;
+        report.evidence.path_walked = walkedToObjective;
+        report.evidence.puzzle_rooms = puzzles.Length;
+        report.evidence.puzzle_par_seconds = puzzleParSeconds;
+        report.evidence.puzzle_seconds = puzzleSeconds;
+        report.evidence.health_left_fraction = actor.MaxHealth > 0f ? Mathf.Clamp01(actor.Health / actor.MaxHealth) : 0f;
+        report.evidence.arenas = encounters.Length;
+        report.evidence.arenas_entered = arenasEntered;
+        foreach (var encounter in encounters)
+            if (encounter != null && encounter.IsCleared) report.evidence.arenas_cleared++;
+        report.evidence.arena_enemies_spawned = arenaEnemiesSpawned;
+        report.evidence.death_place = report.evidence.end_reason == "death" ? DeathPlace(actor.transform.position) : "";
         if (generationFailed)
         {
             // These describe the stand-in default level, not the candidate.
@@ -496,8 +693,23 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         return report;
     }
 
+    // Where the player died: an arena, a puzzle room, the exit room, another room, or between rooms.
+    private string DeathPlace(Vector3 position)
+    {
+        for (int i = 0; i < rooms.Length; i++)
+        {
+            Bounds bounds = roomBounds[i];
+            if (rooms[i] == null || !bounds.Contains(new Vector3(position.x, bounds.center.y, position.z))) continue;
+            if (rooms[i].GetComponent<BossRoomEncounter>() != null) return "arena";
+            if (rooms[i].GetComponent<PuzzleRoom>() != null) return "puzzle";
+            return rooms[i].Type == RoomType.Boss ? "exit" : "room";
+        }
+        return "hallway";
+    }
+
     protected override void CloseEpisode(string reason)
     {
         if (keyObjectives) actor.ItemCollected -= RememberPickup;
+        actor.ItemCollected -= ReachObjective;
     }
 }

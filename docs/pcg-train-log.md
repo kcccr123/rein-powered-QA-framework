@@ -675,3 +675,29 @@ The QA agent cannot fight the new monsters yet, so training runs in two phases:
   pay for keys or rooms by themselves.
 - Hell level verification fails on `pcg-training-loop-mac` (null player in `QaExitZone.Interact`). This was already
   failing before these changes, and the same check passes on `main`.
+
+## 2026-12-12: Phase 1 training run (20-feature player state, arena actions)
+
+**Setup** (`Training/pcg-catacombs-phase1.yaml`, game f00903a, image `qa-catacombs:arenas`)
+
+- Arenas use the original Enemy at 7 HP; monster weights 0, windup scale 1, no puzzle rooms. QA agent unchanged.
+- PCG model inputs: the 20-feature player state (move, hit, kill, fight and clear rates; exploration, chests, path
+  efficiency, puzzle speed, health at exit, item use, arena clears, death place, trends, history). Rates are pooled
+  over the last 4 levels; unknown values are 0. C# and Python agree on 300 random cases.
+- Trained actions: grid width and height, max room size, exit keys, enemy count, arena count, arena enemies.
+- Reward v3: clear 1, death -0.5, pressure 1 (bands [2,6] / [0,9]), kills 0.75 (up to 15), arenas cleared 0.5
+  (up to 2). Rooms, keys and enemies pay nothing by themselves.
+- The trial now reports damage threatened, enemies engaged and seen, rooms visited, shortest and walked path,
+  puzzle times, health left, arenas entered and cleared, and death place. Arena enemies count once they spawn.
+
+**Pre-training check** (24 levels, 2 forced arenas each): every measure reported. The QA agent entered 18 of 48
+arenas and cleared 14; it skips arenas that don't block a key. Slow-reaction players can get stuck in an arena
+until the level times out.
+
+**Result** (run `runs/pcg/1212-011631`, 40 updates, about 6 min each)
+
+- Mean reward about 1.45 over updates 1-10 and about 1.56 over 31-40; clear rate 0.78-0.94, deaths 0.01-0.10.
+- Enemy count follows reaction speed: about 11-20 per level for fast players, about 4-10 for slow ones.
+- Arenas are almost never placed (0-0.5 per level, usually 0 for slow players). The arena reward is too small
+  against the timeout and death risk, and the QA agent rarely enters arenas anyway.
+- Next: a bigger arena reward, a penalty for timing out in an arena, or keys behind arenas.
