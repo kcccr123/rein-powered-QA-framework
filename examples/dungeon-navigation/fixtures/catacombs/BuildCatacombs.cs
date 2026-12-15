@@ -8,11 +8,24 @@ using UnityEngine;
 
 public static class BuildCatacombs
 {
+    // -qaLevel Catacombs (default) or Cathedral: the level the settings generate and the scene built.
+    private static DungeonType Level()
+    {
+        string[] args = Environment.GetCommandLineArgs();
+        int index = Array.IndexOf(args, "-qaLevel");
+        if (index < 0 || index + 1 >= args.Length) return DungeonType.Catacombs;
+        DungeonType level = (DungeonType)Enum.Parse(typeof(DungeonType), args[index + 1]);
+        if (level != DungeonType.Catacombs && level != DungeonType.Cathedral)
+            throw new ArgumentException("-qaLevel must be Catacombs or Cathedral");
+        return level;
+    }
+
     public static void Build()
     {
-        const string scene = "Assets/Scenes/Catacombs.unity";
+        DungeonType levelType = Level();
+        string scene = $"Assets/Scenes/{levelType}.unity";
         var settings = AssetDatabase.LoadAssetAtPath<GenerationSettings>("Assets/PCGDungeon/Settings/Settings.asset");
-        settings.generation.dungeonType = DungeonType.Catacombs;
+        settings.generation.dungeonType = levelType;
         EditorUtility.SetDirty(settings);
         var level = settings.generation;
         foreach (var prefab in level.walls.Concat(level.outerCorners).Concat(level.innerCorners)
@@ -31,8 +44,8 @@ public static class BuildCatacombs
         EditorBuildSettings.scenes = Array.ConvertAll(scenes, path => new EditorBuildSettingsScene(path, true));
         EditorSceneManager.OpenScene(scene);
         if (UnityEngine.Object.FindFirstObjectByType<CatacombsTrial>() == null)
-            throw new InvalidOperationException("The Catacombs scene has no QA adapter.");
-        PlayerSettings.productName = "Catacombs QA Trial";
+            throw new InvalidOperationException($"The {levelType} scene has no QA adapter.");
+        PlayerSettings.productName = $"{levelType} QA Trial";
         PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
         var build = BuildPipeline.BuildPlayer(new BuildPlayerOptions
         {
@@ -43,6 +56,6 @@ public static class BuildCatacombs
             extraScriptingDefines = new[] { "APP_UI_EDITOR_ONLY" }
         });
         if (build.summary.result != BuildResult.Succeeded)
-            throw new InvalidOperationException("Catacombs build failed: " + build.summary.result);
+            throw new InvalidOperationException($"{levelType} build failed: " + build.summary.result);
     }
 }

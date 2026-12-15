@@ -4,6 +4,8 @@ using System.IO;
 using Kcccr.QaFramework;
 using UnityEngine;
 
+// Plays PCG candidates on the Catacombs, or on the Cathedral when the build sets the settings' level to it
+// (build.ps1 -Level Cathedral). Both share the key gate, arenas and player-state measures.
 public sealed class CatacombsTrial : DungeonNavigationTrial
 {
     [SerializeField] private PcgDungeonManager manager;
@@ -37,7 +39,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private int returnTrailIndex, trailTargetStart;
     private Candidate[] candidates;
     private Candidate candidate;
+    private bool cathedral;
     private CatacombsParameters generated;
+    private CathedralParameters generatedCathedral;
     private bool generationFailed;
     private TreasureChest[] chests;
     private int looseLootSpawned;
@@ -81,13 +85,20 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         // Curriculum phase 1: arenas spawn the original Enemy at this health instead of the Hell champions.
         public bool arena_basic_enemies;
         public float arena_basic_enemy_health;
+        // Cathedral phase 1: no puzzle rooms (the QA agent cannot pull levers).
+        public bool no_puzzle_rooms;
+        // Cathedral: steer through doorways as the cathedral-ppo holdout does.
+        public bool geometric_door_steering;
     }
     private bool arenaBasicEnemies;
     private float arenaBasicEnemyHealth;
+    private bool noPuzzleRooms;
 
     // Player-state measures (Training/player_state.py in the game repo). Enemies include arena monsters,
     // which only spawn when their arena starts.
-    private const float EnemySightDistance = 10f;   // Catacombs EnemySightRange: enemies and player see as far
+    // How far enemies see, so the player counts as seeing them as far: the Catacombs EnemySightRange (10),
+    // or the cathedral enemies' own 6.
+    private float EnemySightDistance => cathedral ? 6f : 10f;
     private const float PuzzleParSeconds = 10f;     // a lever room: walk to the lever and pull it
     private readonly List<EnemyBrain> trackedEnemies = new();
     private readonly Dictionary<EnemyBrain, string> trackedStates = new();
@@ -142,6 +153,8 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             candidates = parameters.candidates ?? Array.Empty<Candidate>();
             arenaBasicEnemies = parameters.arena_basic_enemies;
             arenaBasicEnemyHealth = parameters.arena_basic_enemy_health;
+            noPuzzleRooms = parameters.no_puzzle_rooms;
+            GeometricDoorSteering = parameters.geometric_door_steering;
         }
 
         PolicyActionStd = searchActionStd;
@@ -154,8 +167,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         MoveSpeedScale = speed > 0f ? speed : 1f;
         enemyInReachSteps = attacksWithheld = 0;
         var settings = generator.GenerationSettings;
-        if (settings.generation.dungeonType != DungeonType.Catacombs)
-            throw new InvalidOperationException("The Catacombs scene is not set to generate catacombs");
+        cathedral = settings.generation.dungeonType == DungeonType.Cathedral;
+        if (!cathedral && settings.generation.dungeonType != DungeonType.Catacombs)
+            throw new InvalidOperationException("The trial scene is not set to generate catacombs or a cathedral");
         PcgGenerationParameters parametersForSeed;
         if (candidates.Length > 0)
         {
@@ -164,43 +178,54 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
                     + candidates.Length + " were assigned");
             candidate = candidates[episodeIndex];
             Seed = candidate.seed;
-            parametersForSeed = CatacombsPolicyMapping.Parameters(Seed, candidate.action, settings);
-            if (arenaBasicEnemies)
-            {
-                parametersForSeed.Catacombs.ArenaBasicEnemies = true;
-                if (arenaBasicEnemyHealth > 0f) parametersForSeed.Catacombs.ArenaBasicEnemyHealth = arenaBasicEnemyHealth;
-            }
+            parametersForSeed = LevelParameters(Seed, candidate.action);
         }
         else
         {
             candidate = null;
             Seed = checked(830000 + seedOffset + episodeIndex);
-            UnityEngine.Random.InitState(Seed);
-            int roomCount = UnityEngine.Random.Range(PcgPolicyMapping.MinRooms, PcgPolicyMapping.MaxRooms + 1);
-            parametersForSeed = PcgPolicyMapping.Parameters(Seed, roomCount, settings);
+            if (cathedral)
+                parametersForSeed = LevelParameters(Seed, null);
+            else
+            {
+                UnityEngine.Random.InitState(Seed);
+                int roomCount = UnityEngine.Random.Range(PcgPolicyMapping.MinRooms, PcgPolicyMapping.MaxRooms + 1);
+                parametersForSeed = PcgPolicyMapping.Parameters(Seed, roomCount, settings);
+            }
         }
-        generated = parametersForSeed.Catacombs ?? settings.generation.catacombs;
+        generated = cathedral ? null : parametersForSeed.Catacombs ?? settings.generation.catacombs;
+        generatedCathedral = cathedral ? parametersForSeed.Cathedral : null;
+        // The keys this level asks for: the candidate's decoded count.
+        requiredKeys = cathedral ? generatedCathedral.ExitKeyCount : generated.ExitKeyCount;
         generationFailed = !manager.GenerateDungeon(parametersForSeed);
         if (generationFailed)
         {
             // Report the candidate as a generation failure without playing it. The base trial
             // still needs a level and player to start an episode, so build the default level
             // for the same seed; the episode ends before its first action.
-            if (candidate == null || !manager.GenerateDungeon(CatacombsPolicyMapping.Parameters(
-                    Seed, new float[CatacombsPolicyMapping.ActionSize], settings)))
-                throw new InvalidOperationException("Catacombs generation failed for seed " + Seed);
+            PcgGenerationParameters fallback = LevelParameters(Seed, null);
+            if (candidate == null || !manager.GenerateDungeon(fallback))
+                throw new InvalidOperationException(settings.generation.dungeonType + " generation failed for seed " + Seed);
+            requiredKeys = cathedral ? fallback.Cathedral.ExitKeyCount : fallback.Catacombs.ExitKeyCount;
         }
 
         var exit = generator.GetComponentInChildren<QaExitZone>();
         gate = exit.GetComponent<ExitKeyGate>();
-        if (gate == null) throw new InvalidOperationException("Missing Catacombs key gate for seed " + Seed);
-        // The keys this level asked for: the candidate's decoded count, or the settings' count for the
-        // default level built after a generation failure.
-        requiredKeys = generationFailed ? settings.generation.catacombs.ExitKeyCount : generated.ExitKeyCount;
+        if (gate == null) throw new InvalidOperationException("Missing exit key gate for seed " + Seed);
         invalidKeyLayout = gate.RequiredKeys != requiredKeys;
         // Current generators already tag the exit; add the tag only when it is missing.
         var exitTarget = exit.GetComponent<ModelSensorTarget>() ?? exit.gameObject.AddComponent<ModelSensorTarget>();
         exitTarget.HitId = QaObjectType.LevelEnd;
+        if (cathedral)
+        {
+            // As CathedralDungeon does for cathedral-ppo: its columns and arches read as walls, and the
+            // door steering follows the generated doorways.
+            foreach (Room room in generator.GetComponentsInChildren<Room>())
+                foreach (Transform feature in room.transform)
+                    if (feature.name == "Column" || feature.name == "Arch")
+                        (feature.GetComponent<ModelSensorTarget>() ?? feature.gameObject.AddComponent<ModelSensorTarget>()).HitId = QaObjectType.Wall;
+            Doorways = new CathedralDoorways(generator);
+        }
         Rooms = manager.GeneratedRoomCount;
         ExitPosition = exit.transform.position;
         // Loot available at the start: loose pickups other than exit keys, plus chest contents.
@@ -238,6 +263,35 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         BeginMeasures();
         actor.BeginTest();
         return actor;
+    }
+
+    // The level's decoded parameters for an action (null: all zero, the settings asset's level), with the
+    // trial's curriculum overrides.
+    private PcgGenerationParameters LevelParameters(int seed, float[] action)
+    {
+        var settings = generator.GenerationSettings;
+        if (cathedral)
+        {
+            var level = CathedralPolicyMapping.Parameters(seed, action ?? new float[CathedralPolicyMapping.ActionSize], settings);
+            CathedralParameters p = level.Cathedral;
+            if (arenaBasicEnemies)
+            {
+                p.ArenaBasicEnemies = true;
+                if (arenaBasicEnemyHealth > 0f) p.ArenaBasicEnemyHealth = arenaBasicEnemyHealth;
+            }
+            // The QA agent cannot open the exit room's locked doors, so the exit itself waits for the keys.
+            p.ExitKeyGate = true;
+            if (noPuzzleRooms) p.PuzzleRoomCount = 0;
+            return level;
+        }
+
+        var catacombs = CatacombsPolicyMapping.Parameters(seed, action ?? new float[CatacombsPolicyMapping.ActionSize], settings);
+        if (arenaBasicEnemies)
+        {
+            catacombs.Catacombs.ArenaBasicEnemies = true;
+            if (arenaBasicEnemyHealth > 0f) catacombs.Catacombs.ArenaBasicEnemyHealth = arenaBasicEnemyHealth;
+        }
+        return catacombs;
     }
 
     private void BeginMeasures()
@@ -411,7 +465,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     }
 
     // Within sight distance with nothing solid in between (enemy and player colliders are triggers).
-    private static bool InSight(Vector3 from, Vector3 to)
+    private bool InSight(Vector3 from, Vector3 to)
     {
         Vector3 eye = from + Vector3.up * 0.6f, target = to + Vector3.up * 0.6f;
         Vector3 delta = target - eye;
@@ -645,6 +699,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.candidate_id = candidate?.id ?? "";
         report.evidence.candidate_action = candidate?.action ?? Array.Empty<float>();
         report.evidence.catacombs = generated;
+        report.evidence.cathedral = generatedCathedral;
         report.evidence.chests_spawned = chests.Length;
         report.evidence.loot_spawned = looseLootSpawned;
         foreach (var chest in chests)

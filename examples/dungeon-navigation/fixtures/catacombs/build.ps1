@@ -1,11 +1,14 @@
-param([string] $Image = 'qa-catacombs-key-search-local:local')
+# -Level Cathedral builds the same trial on the cathedral (scene Cathedral), e.g.
+#   build.ps1 -Level Cathedral -Image qa-cathedral:arenas
+param([string] $Image = 'qa-catacombs-key-search-local:local', [ValidateSet('Catacombs', 'Cathedral')][string] $Level = 'Catacombs')
 $ErrorActionPreference = 'Stop'
 $example = (Resolve-Path "$PSScriptRoot/../..").Path
 $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # Game sources for the Player: PCG candidate decoding and chest loot counts need this revision or later;
 # the exit key and enemy count actions need 00aaf89 or later; phase 1 (arena actions, the 20-feature player
-# state measures, basic-enemy arenas) needs f00903a or later.
-$revision = 'f00903ad3b7eec0aa0b41f472f446cefbfaa529a'
+# state measures, basic-enemy arenas) needs f00903a or later; the cathedral (CathedralPolicyMapping, budded
+# arenas and puzzle rooms, the cathedral exit gate) needs 3ac9462 or later.
+$revision = '3ac9462ada073278c586e246da9acebac84e1114'
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -59,8 +62,9 @@ try {
     Copy-Item -Path "$example/Assets/BuildSupport/*" -Destination "$assets/BuildSupport" -Recurse -Force
     Copy-Item -Path "$example/Assets/Settings/AppUISettings.asset*" -Destination "$assets/Settings" -Force
     Copy-Item -Path "$example/Assets/Scenes/Bootstrap.unity*" -Destination "$assets/Scenes" -Force
-    Copy-Item -LiteralPath "$example/Assets/Scenes/Cathedral.unity" -Destination "$assets/Scenes/Catacombs.unity"
-    Edit-Source "$assets/Scenes/Catacombs.unity" 'Cathedral' 'Catacombs'
+    # The trial scene is named after the level; either way it holds the CatacombsTrial adapter.
+    Copy-Item -LiteralPath "$example/Assets/Scenes/Cathedral.unity" -Destination "$assets/Scenes/$Level.unity" -Force
+    Edit-Source "$assets/Scenes/$Level.unity" 'Cathedral' 'Catacombs'
     # The pinned revision already has the Wall/LevelEnd schema and HitId constructor; only key reach differs.
     Edit-Source "$qa/QaPlayerController.cs" '        return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <=' '        if (hit is MeshCollider mesh && !mesh.convex) return System.Array.IndexOf(Physics.OverlapSphere(transform.position, interactRange), hit) >= 0 && CollectLoot(hit); // key meshes are non-convex
         return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <='
@@ -89,6 +93,7 @@ try {
         public string candidate_id;
         public float[] candidate_action;
         public CatacombsParameters catacombs;
+        public CathedralParameters cathedral;
         public bool generation_failed;
         public int loot_spawned, chests_spawned, chests_opened, treasure_collected;
         public int enemies_spawned, enemy_attacks_started;
@@ -109,7 +114,7 @@ try {
     $manifest = "$project/Packages/manifest.json"
     [IO.File]::WriteAllText($manifest, [IO.File]::ReadAllText($manifest), $utf8)
     $log = Join-Path $buildRoot 'unity-build.log'
-    $arguments = "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Linux64 -executeMethod BuildCatacombs.Build -logFile `"$log`""
+    $arguments = "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Linux64 -executeMethod BuildCatacombs.Build -qaLevel $Level -logFile `"$log`""
     $editor = Start-Process -FilePath $unity -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
     if ($editor.ExitCode -ne 0) { throw "Unity build failed ($($editor.ExitCode)). See $log" }
 }
@@ -118,4 +123,4 @@ finally {
 }
 
 docker build --file "$PSScriptRoot/Dockerfile" --tag $Image "$dockerProject/Build/Linux"
-if ($LASTEXITCODE -ne 0) { throw 'Catacombs image build failed.' }
+if ($LASTEXITCODE -ne 0) { throw "$Level image build failed." }
