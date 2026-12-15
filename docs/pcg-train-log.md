@@ -716,3 +716,38 @@ kill credit. Everything else as in the first phase 1 run. Fresh start, not resum
 - Enemy count still follows reaction: about 12 for fast players, 3-9 for slow ones.
 - Weak spots: the QA agent still skips arenas that don't block a key (about 1 of 1.6 entered for fast players);
   r0.3-s0.5 gets 1.2 arenas but clears 0.3; the slowest players have the lowest reward (about 1.0).
+
+## 2026-12-15: Cathedral phase 1 (sealed budded rooms, same recipe as the Catacombs)
+
+**Generator** (game branch `cathedral-pcg-training`, 3ac9462): the main hall spine and room budding are unchanged.
+While budding, a room can become an arena (8x8, sealed until its enemies die) or a lever puzzle room (5x5, lever
+off every doorway line). An arena is kept only if the exit and enough key rooms stay reachable without entering
+any arena. Boss and spawn rooms are never sealed. With both counts at 0, no extra random draws are made.
+`CathedralParameters` gained the Catacombs challenge controls (exit keys, enemy count scale, arena enemies and
+crates, basic-enemy arenas, monster weights, windup scale) plus `ExitKeyGate`. `CathedralPolicyMapping` trains the
+same 7 outputs as the Catacombs, with room size (bud size scale) in place of max room size.
+
+**Checks**
+
+- With 0 arenas and 0 puzzles, all 200 seeds give the old generator's layouts.
+- Requested arena and puzzle counts met on 200 seeds per setting, except one level short at 3 arenas + 3 keys.
+  Keys and the exit are never behind an arena. Extreme actions (+-1) build 50 of 50 layouts.
+- Play-mode checks pass (arena barriers, levers, key counts with doors and gate, basic arenas, monster mix); the
+  Catacombs play check still passes.
+- Pre-training check (48 levels): plain 22/24 cleared, arena levels 21/24 cleared, 48 arenas placed, 16 entered,
+  14 won, no generation failures.
+
+**Setup** (`Training/pcg-cathedral-phase1.yaml`, image `qa-cathedral:arenas`, `build.ps1 -Level Cathedral`):
+Catacombs phase 1 retrain settings (reward `arenas` 1.5), plus `geometric_door_steering`, basic-enemy arenas at
+7 HP, exit gate instead of locked doors, no puzzle rooms. Fresh start.
+
+**Result** (run `runs/pcg/1214-235544`, 40 updates, about 5 min each)
+
+- Mean reward 1.57 over updates 1-10 and 1.85 over 31-40. Clear rate 0.89 -> 0.84, deaths 0.02 -> 0.03,
+  content 0.29 -> 0.59. Arenas per level 0.52 -> 1.57, cleared 0.18 -> 0.65; keys 1.30 -> 1.80.
+- Arenas follow reaction speed (last 5 updates, per level): 0 s 2.3 placed / 1.0 cleared, 0.3 s 2.1 / 0.9,
+  0.6 s 1.4 / 0.6, 1.0 s 0.8 / 0.3. Keys follow the same order (2.1 -> 1.4).
+- Enemy count does not separate players here (8.6-10 for every reaction speed), unlike the Catacombs.
+- `pcg-cathedral.onnx` matches the update 40 checkpoint (max difference 6e-8 on 20 random player states).
+- Weak spots: the QA agent enters about half the placed arenas; clear rate dropped a little as arenas and keys
+  grew; the slowest players have the lowest reward (about 1.6) and the most deaths (0.05).
