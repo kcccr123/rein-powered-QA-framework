@@ -49,9 +49,15 @@ public static class BuildCatacombs
         if (UnityEngine.Object.FindFirstObjectByType<CatacombsTrial>() == null)
             throw new InvalidOperationException($"The {levelType} scene has no QA adapter.");
         var generator = UnityEngine.Object.FindFirstObjectByType<Generator>();
+        // Reload: tagging the wall prefabs above re-imports assets the settings reference (the first Hell
+        // build tags Hell's walls), which can leave the instance loaded earlier stale, and a stale reference
+        // is saved into the scene as null.
+        settings = AssetDatabase.LoadAssetAtPath<GenerationSettings>(settingsPath);
         var generatorProperties = new SerializedObject(generator);
         generatorProperties.FindProperty("generationSettings").objectReferenceValue = settings;
         generatorProperties.ApplyModifiedPropertiesWithoutUndo();
+        if (generator.GenerationSettings == null || generator.GenerationSettings.generation.dungeonType != levelType)
+            throw new InvalidOperationException($"The {levelType} scene's generator did not take {settingsPath}.");
         EditorSceneManager.SaveScene(generator.gameObject.scene);
         PlayerSettings.productName = $"{levelType} QA Trial";
         PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
