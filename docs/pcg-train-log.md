@@ -888,3 +888,91 @@ hit more before a level counts as pressure.
     arena count, which is already at its maximum. More pressure for them would need harder arenas: more waves,
     stronger monsters, or a third arena.
   - Move speed barely changes the actions (correlations of 0.4 or less, except grid width).
+## 2026-12-16: Hell parameters and preliminary Hell model
+
+**Generator** (game branch `hell-pcg-training`, c92ddee and 980d379). `HellParameters` gained these controls,
+decoded from 11 actions by `HellPolicyMapping`:
+
+| Control | Range | Default (action 0) | How the action maps |
+|---|---|---|---|
+| Rooms to clear | 2-8 | 4, today's count | base + 4a³, heavily skewed: unchanged for \|a\| < 0.5 |
+| Waves per room | 1-4 | 1 | base + 3·max(a, 0); the next wave spawns once the current one is dead |
+| Monsters per wave | 1-5 | settings' random 1-3 | 3 + 2a |
+| Imp / Brute / Caster weights | 0-2 each | today's fixed rotation | 1 + a each |
+| Boss (Warden) rooms | 1-3 | 1 | base + 2·max(a, 0); extra Wardens go in the rooms nearest the end, never the spawn room |
+| Enemy windup | ×0.6 to ×1.4 | ×1 | ×(1 + 0.4a) |
+| Enemy health | ×0.5 to ×1.5 | ×1 | ×(1 + 0.5a) |
+| Cover crates per room | 0-6 | settings' 4 | 4 + 2a |
+| Room size | ×0.8 to ×1.2 | ×1 | ×(1 + 0.2a) |
+
+- Past 4 rooms, the layout continues as a two-wide serpentine and the grid grows to fit.
+
+**Checks:**
+- 40 baseline levels are identical before and after the change.
+- Room counts 2-8 give exactly that many arenas (5 of 5 each).
+- Boss-room counts are met.
+- 3 waves of 2 stay sealed throughout and spawn 6 monsters.
+- The monster mix, health and windup scales and crate count apply.
+- Actions of -1, +1 and 20 random actions all build.
+
+**Trial and image** (framework 8021f10, game 980d379, image `qa-hell:prelim`):
+- The trial runs Hell levels: no exit keys, and the exit waits for the arenas.
+- Monsters from later waves are tracked as they spawn.
+- `BuildCatacombs` assigns the level's settings asset to the scene's generator.
+- The first Hell image crashed at the start of every level. The scene had saved a null settings reference: the
+  build's first-time tagging of the Hell wall prefabs had made the settings it loaded earlier stale. The build
+  now reloads the settings after those edits and fails if the generator does not take them (framework aed1fcb).
+
+**Pre-training check** (48 levels, full-game QA agent):
+
+| Levels | Cleared | Deaths | Timeouts | Mean steps to clear |
+|---|---|---|---|---|
+| Plain | 23/24 | 1 | 0 | about 560 |
+| 2 waves per room | 20/24 | 4 | 0 | about 980 |
+
+- 191 of 192 arenas entered, 186 won.
+- All 4 two-wave deaths were 1.0 s reaction players.
+- The trial's `enemies_spawned` counts only the Warden (1). Arena monsters are reported in
+  `arena_enemies_spawned`, and kills include them.
+
+**Setup** (`Training/pcg-hell-prelim.yaml`, Hell branch):
+- Fresh start, all 11 actions trained, same players and model inputs as the other levels.
+- Reward:
+  - clear 1, death -0.5;
+  - pressure 1 with the per-player damage band (as in Cathedral phase 2);
+  - kills 1.0 up to 24;
+  - no arena term, since every Hell room is an arena.
+
+**Result** (run `runs/pcg/1216-133839`, 40 updates, about 2 min each):
+
+| Updates | Reward | Clear rate | Deaths | Kills per level | Damage taken |
+|---|---|---|---|---|---|
+| 1-5 | 1.51 | 0.79 | 0.21 | 14.8 | 5.1 |
+| 36-40 | 1.99 | 0.92 | 0.08 | 17.4 | 3.8 |
+
+**Per profile:**
+- The 1.0 s-reaction players improved most: clear rate 0.30-0.50 -> 0.70-0.80.
+- Everyone else clears 0.90-1.00.
+
+**Decoded settings in the last 5 updates:**
+- **Monsters per wave follow reaction time** (action correlation -0.87): 4 per wave for 0 s reaction, 3 for 1.0 s.
+  The enemy-health action also falls with reaction time (-0.65 correlation): about ×1.06 for fast players,
+  ×0.93 for the slowest.
+- **Kills follow the same order:** 22-26 per level at 0 s reaction (close to the 24-kill cap), 10-13 at 1.0 s.
+- **Rooms** stay at 4 for everyone. Room-count actions of -0.35 to +0.35 are inside the skewed dead zone.
+- **Waves** stay at 1 and **boss rooms** at 1. Both actions are negative for every profile, which these controls
+  treat as no extras. A second wave or Warden kills too many slow players for the kill reward to make up.
+- **Windup** is longer for everyone (+0.55 to +0.82, ×1.22-1.33), slightly more for slow players. The model makes
+  attacks easier to read rather than removing monsters.
+- **Rooms** are slightly smaller (×0.92-0.95). Monster weights move little: fewer Imps, a few more Casters.
+- `pcg-hell.onnx` matches the update 40 checkpoint (max difference 1.2e-7 on 30 random player states).
+
+**Weak spots and next steps:**
+- 1.0 s players still die 20-30% of the time, despite the model's easiest settings so far. The easier end needs
+  more range: fewer monsters per wave than 3 needs an action below -0.5 (not reached), health below ×0.93, or
+  fewer rooms (a below -0.8).
+- The fast players are near the kill cap, so they get no reason to see extra waves or Wardens. Raising
+  `kills_max` or paying for waves and boss rooms cleared would let the model use them.
+- Monster type and cover crates barely matter to the reward yet. They need a measure of their own (for example,
+  damage taken by monster type) before the model can tune them.
+- Preliminary: 40 short updates, one run, not evaluated on held-out seeds.
