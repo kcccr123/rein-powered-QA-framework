@@ -39,9 +39,10 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private int returnTrailIndex, trailTargetStart;
     private Candidate[] candidates;
     private Candidate candidate;
-    private bool cathedral;
+    private bool cathedral, hell;
     private CatacombsParameters generated;
     private CathedralParameters generatedCathedral;
+    private HellParameters generatedHell;
     private bool generationFailed;
     private TreasureChest[] chests;
     private int looseLootSpawned;
@@ -111,7 +112,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     // which only spawn when their arena starts.
     // How far enemies see, so the player counts as seeing them as far: the Catacombs EnemySightRange (10),
     // or the cathedral enemies' own 6.
-    private float EnemySightDistance => cathedral ? 6f : 10f;
+    private float EnemySightDistance => cathedral ? 6f : 10f;   // Hell: as the Catacombs
     private const float PuzzleParSeconds = 10f;     // a lever room: walk to the lever and pull it
     private readonly List<EnemyBrain> trackedEnemies = new();
     private readonly Dictionary<EnemyBrain, string> trackedStates = new();
@@ -119,6 +120,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private float damageThreatened;
     private BossRoomEncounter[] encounters;
     private bool[] encounterStarted;
+    private int[] encounterTracked;   // monsters of each arena tracked so far (later waves spawn mid-fight)
     private int arenasEntered, arenaEnemiesSpawned;
     private Room[] rooms;
     private Bounds[] roomBounds;
@@ -194,8 +196,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         fell = false;
         var settings = generator.GenerationSettings;
         cathedral = settings.generation.dungeonType == DungeonType.Cathedral;
-        if (!cathedral && settings.generation.dungeonType != DungeonType.Catacombs)
-            throw new InvalidOperationException("The trial scene is not set to generate catacombs or a cathedral");
+        hell = settings.generation.dungeonType == DungeonType.Hell;
+        if (!cathedral && !hell && settings.generation.dungeonType != DungeonType.Catacombs)
+            throw new InvalidOperationException("The trial scene is not set to generate catacombs, a cathedral or hell");
         PcgGenerationParameters parametersForSeed;
         if (candidates.Length > 0)
         {
@@ -210,7 +213,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         {
             candidate = null;
             Seed = checked(830000 + seedOffset + episodeIndex);
-            if (cathedral)
+            if (cathedral || hell)
                 parametersForSeed = LevelParameters(Seed, null);
             else
             {
@@ -219,10 +222,11 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
                 parametersForSeed = PcgPolicyMapping.Parameters(Seed, roomCount, settings);
             }
         }
-        generated = cathedral ? null : parametersForSeed.Catacombs ?? settings.generation.catacombs;
+        generated = cathedral || hell ? null : parametersForSeed.Catacombs ?? settings.generation.catacombs;
         generatedCathedral = cathedral ? parametersForSeed.Cathedral : null;
-        // The keys this level asks for: the candidate's decoded count.
-        requiredKeys = cathedral ? generatedCathedral.ExitKeyCount : generated.ExitKeyCount;
+        generatedHell = hell ? parametersForSeed.Hell : null;
+        // The keys this level asks for: the candidate's decoded count. Hell has no exit key.
+        requiredKeys = hell ? 0 : cathedral ? generatedCathedral.ExitKeyCount : generated.ExitKeyCount;
         generationFailed = !manager.GenerateDungeon(parametersForSeed);
         if (generationFailed)
         {
@@ -232,13 +236,14 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             PcgGenerationParameters fallback = LevelParameters(Seed, null);
             if (candidate == null || !manager.GenerateDungeon(fallback))
                 throw new InvalidOperationException(settings.generation.dungeonType + " generation failed for seed " + Seed);
-            requiredKeys = cathedral ? fallback.Cathedral.ExitKeyCount : fallback.Catacombs.ExitKeyCount;
+            requiredKeys = hell ? 0 : cathedral ? fallback.Cathedral.ExitKeyCount : fallback.Catacombs.ExitKeyCount;
         }
 
         var exit = generator.GetComponentInChildren<QaExitZone>();
         gate = exit.GetComponent<ExitKeyGate>();
-        if (gate == null) throw new InvalidOperationException("Missing exit key gate for seed " + Seed);
-        invalidKeyLayout = gate.RequiredKeys != requiredKeys;
+        // Hell's exit waits for its arenas, not for keys.
+        if (gate == null && !hell) throw new InvalidOperationException("Missing exit key gate for seed " + Seed);
+        invalidKeyLayout = (gate != null ? gate.RequiredKeys : 0) != requiredKeys;
         // Current generators already tag the exit; add the tag only when it is missing.
         var exitTarget = exit.GetComponent<ModelSensorTarget>() ?? exit.gameObject.AddComponent<ModelSensorTarget>();
         exitTarget.HitId = QaObjectType.LevelEnd;
@@ -296,6 +301,8 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private PcgGenerationParameters LevelParameters(int seed, float[] action)
     {
         var settings = generator.GenerationSettings;
+        if (hell)
+            return HellPolicyMapping.Parameters(seed, action ?? new float[HellPolicyMapping.ActionSize], settings);
         if (cathedral)
         {
             var level = CathedralPolicyMapping.Parameters(seed, action ?? new float[CathedralPolicyMapping.ActionSize], settings);
@@ -338,6 +345,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         damageThreatened = 0f;
         encounters = generator.GetComponentsInChildren<BossRoomEncounter>();
         encounterStarted = new bool[encounters.Length];
+        encounterTracked = new int[encounters.Length];
         arenasEntered = arenaEnemiesSpawned = 0;
         rooms = generator.GetComponentsInChildren<Room>();
         roomBounds = new Bounds[rooms.Length];
@@ -452,7 +460,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         if (!useGameplayAgent) return base.CollectObservation();
         if (agent == null)
         {
-            int keys = gate.RequiredKeys;
+            int keys = gate != null ? gate.RequiredKeys : 0;
             int levers = generator.GetComponentsInChildren<RoomPuzzle>().Length;
             // A full clear needs every key, lever and arena, as in the agent's evaluation.
             agent = new QaGameplayAgent(actor, actor.GetComponent<ModelSensorPackage>(), Predict, Seed,
@@ -479,12 +487,17 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         // Arena monsters spawn when their arena starts: track them from then on.
         for (int i = 0; i < encounters.Length; i++)
         {
-            if (encounterStarted[i] || encounters[i] == null || encounters[i].State == BossRoomEncounter.EncounterState.Waiting) continue;
-            encounterStarted[i] = true;
-            arenasEntered++;
-            foreach (QaEnemy boss in encounters[i].Bosses)
+            if (encounters[i] == null || encounters[i].State == BossRoomEncounter.EncounterState.Waiting) continue;
+            if (!encounterStarted[i])
             {
-                if (boss == null || !boss.TryGetComponent(out EnemyBrain brain)) continue;
+                encounterStarted[i] = true;
+                arenasEntered++;
+            }
+            var bosses = encounters[i].Bosses;
+            for (; encounterTracked[i] < bosses.Count; encounterTracked[i]++)
+            {
+                QaEnemy boss = bosses[encounterTracked[i]];
+                if (boss == null || !boss.TryGetComponent(out EnemyBrain brain) || trackedEnemies.Contains(brain)) continue;
                 trackedEnemies.Add(brain);
                 arenaEnemiesSpawned++;
             }
@@ -754,7 +767,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         var report = (EpisodeReport)base.OnUnitEnd();
         report.evidence.exit_keys_collected = actor.Equipment.ExitKeys;
         report.evidence.exit_keys_required = requiredKeys;
-        report.evidence.exit_keys_placed = gate.RequiredKeys;
+        report.evidence.exit_keys_placed = gate != null ? gate.RequiredKeys : 0;
         if (invalidKeyLayout) report.evidence.end_reason = "invalid_key_layout";
         foreach (var record in perception.Memory.Records)
             if (record.Kind == QaDiscoveryKind.Key) report.evidence.keys_seen++;
@@ -767,6 +780,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.candidate_action = candidate?.action ?? Array.Empty<float>();
         report.evidence.catacombs = generated;
         report.evidence.cathedral = generatedCathedral;
+        report.evidence.hell = generatedHell;
         report.evidence.chests_spawned = chests.Length;
         report.evidence.loot_spawned = looseLootSpawned;
         foreach (var chest in chests)
