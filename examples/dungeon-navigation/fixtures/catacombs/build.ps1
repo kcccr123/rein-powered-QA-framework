@@ -1,6 +1,6 @@
 # -Level Cathedral builds the same trial on the cathedral (scene Cathedral), e.g.
 #   build.ps1 -Level Cathedral -Image qa-cathedral:arenas
-# -Level Hell -GameRevision <hell-pcg-training commit> builds it on the Hell level (HellGenerationSettings).
+# -Level Hell builds it on the Hell level (HellGenerationSettings). -GameRevision overrides the pinned game commit.
 param([string] $Image = 'qa-catacombs-key-search-local:local', [ValidateSet('Catacombs', 'Cathedral', 'Hell')][string] $Level = 'Catacombs',
       [string] $GameRevision = '')
 $ErrorActionPreference = 'Stop'
@@ -10,8 +10,9 @@ $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # the exit key and enemy count actions need 00aaf89 or later; phase 1 (arena actions, the 20-feature player
 # state measures, basic-enemy arenas) needs f00903a or later; the cathedral (CathedralPolicyMapping, budded
 # arenas and puzzle rooms, the cathedral exit gate) needs 3ac9462 or later; phase 2 (the full-game QA agent with
-# player-skill hooks, trial parameter gameplay_agent, move rate from distance_walked) needs cd5f411 or later.
-$revision = 'cd5f411398338043564cebd4993a1e8416ecb0f9'
+# player-skill hooks, trial parameter gameplay_agent, move rate from distance_walked) needs cd5f411 or later; Hell
+# (HellPolicyMapping, which the trial now references for every level) needs 980d379 (hell-pcg-training) or later.
+$revision = '980d379141b6b5400c1988fb613ef24a6207dad9'
 if ($GameRevision) { $revision = $GameRevision }
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
