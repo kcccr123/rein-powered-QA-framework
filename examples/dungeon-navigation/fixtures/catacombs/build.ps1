@@ -12,7 +12,7 @@ $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # arenas and puzzle rooms, the cathedral exit gate) needs 3ac9462 or later; phase 2 (the full-game QA agent with
 # player-skill hooks, trial parameter gameplay_agent, move rate from distance_walked) needs cd5f411 or later; Hell
 # (HellPolicyMapping, which the trial now references for every level) needs 980d379 (hell-pcg-training) or later.
-$revision = '980d379141b6b5400c1988fb613ef24a6207dad9'
+$revision = '33f5944a449acc4506670964c0d3c0530042309f'
 if ($GameRevision) { $revision = $GameRevision }
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
