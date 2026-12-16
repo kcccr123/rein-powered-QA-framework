@@ -751,3 +751,74 @@ Catacombs phase 1 retrain settings (reward `arenas` 1.5), plus `geometric_door_s
 - `pcg-cathedral.onnx` matches the update 40 checkpoint (max difference 6e-8 on 20 random player states).
 - Weak spots: the QA agent enters about half the placed arenas; clear rate dropped a little as arenas and keys
   grew; the slowest players have the lowest reward (about 1.6) and the most deaths (0.05).
+
+## 2026-12-16: Catacombs phase 2 (full-game QA agent)
+
+**QA agent:** `QaGameplayAgent` from game branch `qa-updated-levels` (2b9a15e). It plays the whole level: it uses
+the frozen waypoint model (the same `cathedral-ppo/mean.onnx`) to move, and adds keys, levers, arenas, and combat
+with dodges and blocks. It leaves only after every key, puzzle and arena is done. The player profile now changes
+how the agent plays:
+- `ReactionSeconds` holds back attacks and dodges until an enemy has been in reach, or winding up, for that long.
+- `MoveSpeedScale` shortens each move.
+
+The player state's move rate falls back to `distance_walked / steps` when the agent records no movement samples
+(game cd5f411).
+
+**Trial and image** (framework 3bed7cb, game cd5f411, image `qa-catacombs:phase2`):
+- The trial has a `gameplay_agent` mode. The agent runs inside the trial and calls the model through
+  `QaPlatformAdapter.Predict`.
+- 2 lever puzzle rooms per level.
+- Arenas use the 3 champion monsters with equal weights, not the 7 HP basic enemy.
+- A fall ends the level as "fell".
+- New measures: puzzles solved, agent action counts, `attacks_withheld`, `distance_walked`.
+- `build.ps1` no longer patches in the old QA files.
+
+**Pre-training check** (48 levels; both runs gave identical results):
+
+| Levels | Cleared | Deaths | Timeouts |
+|---|---|---|---|
+| Plain | 20/24 | 1 | 2 (+1 invalid key layout) |
+| 2 forced arenas | 17/24 | 2 | 5 |
+
+- Arenas: 47 placed, 44 entered, 43 won. The new agent enters almost every arena; the old one entered about a third.
+- Puzzles solved: 87 of 96.
+- `attacks_withheld` is 0 at 0 s reaction and rises with slower reactions, and the player state now differs by
+  profile.
+
+**Setup** (`Training/pcg-catacombs-phase2.yaml`):
+- Resumed from the phase 1 retrain (`runs/pcg/1212-110518`, update 40).
+- Same players, trained actions and reward v3 (arenas 1.5) as phase 1, but `steps_cap` [4400, 6400] and
+  `action_limit` 7200, because the full-game agent takes longer.
+
+**Result** (run `runs/pcg/1216-035159`, 40 updates, about 7-13 min each):
+
+| Updates | Reward | Clear rate | Deaths | Content | Median steps to clear |
+|---|---|---|---|---|---|
+| 1-5 | 1.61 | 0.74 | 0.027 | 0.46 | 4370 |
+| 36-40 | 2.12 | 0.90 | 0.008 | 0.75 | 3310 |
+
+- Every profile improved. The slowest players gained the most: clear rate 0.50 -> 0.78 at 0 s reaction / speed
+  0.5, and 0.47 -> 0.80 at 0.6 s / 0.5.
+- **Enemies and damage follow reaction speed** (last 5 updates, per level):
+
+  | Reaction | Enemies | Damage taken |
+  |---|---|---|
+  | 0 s | 7.7-8.6 | about 0.4 |
+  | 1.0 s | 5.5-6.3 | about 5.2 |
+
+  The enemy-count action falls with reaction time (correlation -0.88 across profiles), and damage tracks reaction
+  (+0.97).
+- **Clear rate follows move speed** (+0.73), not reaction speed.
+- **Arenas:** 0.6-1.4 per level, and almost every arena placed is entered and won. The model places arenas for
+  every profile (arena action +0.41 to +0.64). It places slightly fewer for slow reactions (correlation -0.66) and
+  slightly more for fast movers.
+- **Layout:** grid height went down for everyone (-0.3 to -0.6), most for slow reactions. Grid width follows move
+  speed (+0.65 correlation).
+- `pcg-catacombs.onnx` matches the update 40 checkpoint (max difference 9e-8 on 30 random player states).
+- **Weak spots:**
+  - Generation failures rose (0-3 per update, 21 over the run), all from key layouts that don't fit. They score
+    -1, so the model is learning to avoid them, but they cost reward.
+  - The slowest movers (speed 0.5) still have the lowest reward (1.4-2.0) and clear rate (0.72-0.85).
+  - Fast-reaction players take almost no damage (about 0.4, below the [2, 6] band), so pressure for them comes
+    only from enemy count. The per-player damage band (option 1, being tried on the Cathedral next) is meant to
+    fix this.
