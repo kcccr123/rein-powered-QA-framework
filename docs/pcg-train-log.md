@@ -822,3 +822,69 @@ The player state's move rate falls back to `distance_walked / steps` when the ag
   - Fast-reaction players take almost no damage (about 0.4, below the [2, 6] band), so pressure for them comes
     only from enemy count. The per-player damage band (option 1, being tried on the Cathedral next) is meant to
     fix this.
+## 2026-12-16: Cathedral phase 2 (full-game QA agent, per-player damage band)
+
+**Reward change (option 1):** the damage band now depends on the player's profile instead of one band for
+everyone. The player's skill is 0.7 × reaction skill + 0.3 × speed skill:
+- reaction skill is 1 − reaction / 1.0 s;
+- speed skill is 1 at move speed 1.0 and 0 at speed 0.5.
+
+The band is the base band scaled by 0.4 + 0.6 × skill (`band_min_scale`, `band_reaction_weight`,
+`band_reaction_max` and `band_speed_min` in `RewardWeights`):
+- fastest players keep the full band, damage [2, 6] full, [0, 9] zero;
+- slowest players get 0.4 of it, damage [0.8, 2.4] full, [0, 3.6] zero.
+
+This answers the earlier finding that clear rate was flat against enemy count: a skilled player now has to be
+hit more before a level counts as pressure.
+
+**Image:** `qa-cathedral:phase2` (framework 8021f10 trial, game 980d379).
+- Built from the Hell branch commit, because the trial now references `HellPolicyMapping` for every level. The
+  Cathedral and Catacombs code there is the same as in cd5f411.
+- `build.ps1` now pins 980d379 (framework d1fa59d).
+
+**Pre-training check** (48 levels):
+
+| Levels | Cleared | Deaths | Timeouts | Mean steps to clear |
+|---|---|---|---|---|
+| Plain | 23/24 | 1 | 0 | about 2100 |
+| 2 forced arenas | 24/24 | 0 | 0 | about 1900 |
+
+- All 48 arenas entered and won, all 96 puzzles solved, no generation failures.
+- With the full-game agent, the Cathedral is much easier than the Catacombs (20/24 and 17/24 cleared there).
+
+**Setup** (`Training/pcg-cathedral-phase2.yaml`):
+- Resumed from Cathedral phase 1 (`runs/pcg/1214-235544`, update 40).
+- Same players and actions as phase 1, gameplay agent, 2 puzzle rooms, champion arenas with equal weights.
+- `steps_cap` [4400, 6400].
+
+**Result** (run `runs/pcg/1216-092729`, 40 updates, about 5-7 min each):
+
+| Updates | Reward | Clear rate | Deaths | Content | Arenas per level | Enemies per level | Generation failures |
+|---|---|---|---|---|---|---|---|
+| 1-5 | 2.79 | 0.90 | 0.042 | 1.55 | 2.1 | 8.8 | 0 |
+| 36-40 | 3.28 | 0.95 | 0.021 | 1.85 | 2.7 | 6.9 | 0 |
+
+- **Enemy count now separates players by reaction time** (last 5 updates, per level). In phase 1 it did not
+  (8.6-10 for everyone).
+
+  | Reaction | Enemies | Damage taken | Enemy-count action |
+  |---|---|---|---|
+  | 0-0.3 s | 8.4-9.9 | 0.5-1.6 | +0.55 to +0.73 |
+  | 0.6 s | 4.8-7.2 | about 4 | -0.07 to +0.25 |
+  | 1.0 s | 2.7-3.4 | about 5.4 | -0.39 to -0.52 |
+
+  The enemy-count action correlates -0.94 with reaction time.
+- **Arena enemies, exit keys and grid height** also fall with reaction time (correlations -0.96, -0.90 and
+  -0.90).
+- **Room size goes the other way:** slower players get bigger rooms (+0.91 correlation), leaving more space to
+  dodge.
+- **Arenas** are placed for everyone (arena action +0.85 to +0.99, 2.4-2.9 per level). The model is at the top of
+  this action for fast players.
+- **Clear rate follows move speed** (+0.71). The slowest movers clear 0.85-0.93; everyone else 0.93-1.00.
+- **The slowest players gained the most:** reward at 1.0 s reaction 1.7-2.2 -> 2.5-3.0, deaths down.
+- `pcg-cathedral.onnx` matches the update 40 checkpoint (max difference 1.2e-7 on 30 random player states).
+- **Weak spots:**
+  - Fast-reaction players still take little damage (0.5-1.6, under their [2, 6] band). Their challenge comes from
+    arena count, which is already at its maximum. More pressure for them would need harder arenas: more waves,
+    stronger monsters, or a third arena.
+  - Move speed barely changes the actions (correlations of 0.4 or less, except grid width).
