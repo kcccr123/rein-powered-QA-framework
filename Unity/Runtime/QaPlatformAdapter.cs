@@ -164,6 +164,9 @@ namespace Kcccr.QaFramework
             Debug.Log("QA platform initialized CPU model " + assignment.agent.model, this);
         }
 
+        /// <summary>Runs the assigned policy once, for adapters whose agent queries the model while it decides.</summary>
+        protected float[] Predict(float[] observations) => Infer(observations);
+
         private float[] Infer(float[] observations)
         {
             ValidateVector(observations, ObservationSize, "observation");

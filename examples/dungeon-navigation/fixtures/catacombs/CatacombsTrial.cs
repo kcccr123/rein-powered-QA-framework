@@ -89,10 +89,23 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         public bool no_puzzle_rooms;
         // Cathedral: steer through doorways as the cathedral-ppo holdout does.
         public bool geometric_door_steering;
+        // Play with the game's full-game QA agent (QaGameplayAgent: keys, levers, arenas, combat with
+        // dodging and blocking) instead of the navigation trial's own loop. The navigation settings above
+        // then only matter for the old loop.
+        public bool gameplay_agent;
+        // Curriculum phase 2: lever puzzle rooms per level (0 keeps the decoded count) and the Imp, Brute
+        // and Caster weights (empty keeps the settings' enemies).
+        public int puzzle_room_count;
+        public float[] monster_weights;
     }
     private bool arenaBasicEnemies;
     private float arenaBasicEnemyHealth;
     private bool noPuzzleRooms;
+    private bool useGameplayAgent;
+    private int puzzleRoomCount;
+    private float[] monsterWeights;
+    private QaGameplayAgent agent;
+    private bool fell;
 
     // Player-state measures (Training/player_state.py in the game repo). Enemies include arena monsters,
     // which only spawn when their arena starts.
@@ -155,6 +168,17 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             arenaBasicEnemyHealth = parameters.arena_basic_enemy_health;
             noPuzzleRooms = parameters.no_puzzle_rooms;
             GeometricDoorSteering = parameters.geometric_door_steering;
+            useGameplayAgent = parameters.gameplay_agent;
+            puzzleRoomCount = parameters.puzzle_room_count;
+            monsterWeights = parameters.monster_weights;
+            if (monsterWeights != null && monsterWeights.Length != 0 && monsterWeights.Length != 3)
+                throw new ArgumentException("monster_weights needs three values: Imp, Brute, Caster");
+            if (useGameplayAgent)
+            {
+                // The gameplay agent reads keys natively and does not use the navigation trial's door steering.
+                keyObjectives = false;
+                GeometricDoorSteering = false;
+            }
         }
 
         PolicyActionStd = searchActionStd;
@@ -166,6 +190,8 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         reactionSteps = Mathf.RoundToInt(reaction / QaPlayerController.StepDurationSeconds);
         MoveSpeedScale = speed > 0f ? speed : 1f;
         enemyInReachSteps = attacksWithheld = 0;
+        agent = null;
+        fell = false;
         var settings = generator.GenerationSettings;
         cathedral = settings.generation.dungeonType == DungeonType.Cathedral;
         if (!cathedral && settings.generation.dungeonType != DungeonType.Catacombs)
@@ -216,10 +242,10 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         // Current generators already tag the exit; add the tag only when it is missing.
         var exitTarget = exit.GetComponent<ModelSensorTarget>() ?? exit.gameObject.AddComponent<ModelSensorTarget>();
         exitTarget.HitId = QaObjectType.LevelEnd;
-        if (cathedral)
+        if (cathedral && !useGameplayAgent)
         {
             // As CathedralDungeon does for cathedral-ppo: its columns and arches read as walls, and the
-            // door steering follows the generated doorways.
+            // door steering follows the generated doorways. The gameplay agent was evaluated without either.
             foreach (Room room in generator.GetComponentsInChildren<Room>())
                 foreach (Transform feature in room.transform)
                     if (feature.name == "Column" || feature.name == "Arch")
@@ -281,16 +307,24 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             }
             // The QA agent cannot open the exit room's locked doors, so the exit itself waits for the keys.
             p.ExitKeyGate = true;
+            if (puzzleRoomCount > 0) p.PuzzleRoomCount = puzzleRoomCount;
             if (noPuzzleRooms) p.PuzzleRoomCount = 0;
+            if (monsterWeights is { Length: 3 })
+                (p.ImpWeight, p.BruteWeight, p.CasterWeight) = (monsterWeights[0], monsterWeights[1], monsterWeights[2]);
             return level;
         }
 
         var catacombs = CatacombsPolicyMapping.Parameters(seed, action ?? new float[CatacombsPolicyMapping.ActionSize], settings);
+        CatacombsParameters c = catacombs.Catacombs;
         if (arenaBasicEnemies)
         {
-            catacombs.Catacombs.ArenaBasicEnemies = true;
-            if (arenaBasicEnemyHealth > 0f) catacombs.Catacombs.ArenaBasicEnemyHealth = arenaBasicEnemyHealth;
+            c.ArenaBasicEnemies = true;
+            if (arenaBasicEnemyHealth > 0f) c.ArenaBasicEnemyHealth = arenaBasicEnemyHealth;
         }
+        if (puzzleRoomCount > 0) c.PuzzleRoomCount = puzzleRoomCount;
+        if (noPuzzleRooms) c.PuzzleRoomCount = 0;
+        if (monsterWeights is { Length: 3 })
+            (c.ImpWeight, c.BruteWeight, c.CasterWeight) = (monsterWeights[0], monsterWeights[1], monsterWeights[2]);
         return catacombs;
     }
 
@@ -398,11 +432,44 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     {
         // Keep a generator defect in the seed denominator and continue the batch.
         if (invalidKeyLayout || generationFailed) EndUnit();
+        else if (useGameplayAgent && actor != null && actor.EpisodeActive && actor.transform.position.y < -1.5f)
+        {
+            // Left the layout: the episode cannot finish, so end it now rather than at the action limit.
+            fell = true;
+            EndUnit();
+        }
         else
         {
             base.FixedUpdate();
             ObserveEnemies();
         }
+    }
+
+    // Gameplay agent: it captures the sensors, decides (querying the assigned model) and acts in one step,
+    // as QaGameplayEvaluation drives it. The adapter's own model call and action are then unused.
+    protected override float[] CollectObservation()
+    {
+        if (!useGameplayAgent) return base.CollectObservation();
+        if (agent == null)
+        {
+            int keys = gate.RequiredKeys;
+            int levers = generator.GetComponentsInChildren<RoomPuzzle>().Length;
+            // A full clear needs every key, lever and arena, as in the agent's evaluation.
+            agent = new QaGameplayAgent(actor, actor.GetComponent<ModelSensorPackage>(), Predict, Seed,
+                QaGameplayAgent.CathedralActionDeviation, keys, levers, encounters.Length,
+                surveyCatacombs: !cathedral)
+            {
+                ReactionSeconds = reactionSteps * QaPlayerController.StepDurationSeconds,
+                MoveSpeedScale = MoveSpeedScale,
+            };
+        }
+        if (actor.EpisodeActive) agent.Step();
+        return new float[ObservationSize];
+    }
+
+    protected override void ApplyAction(float[] action)
+    {
+        if (!useGameplayAgent) base.ApplyAction(action);
     }
 
     // Enemy behaviour and the player-state measures are not in the player's metrics; sample them per physics step.
@@ -717,7 +784,19 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.player_id = player?.id ?? "";
         report.evidence.player_reaction_seconds = reactionSteps * QaPlayerController.StepDurationSeconds;
         report.evidence.player_move_speed_scale = MoveSpeedScale;
-        report.evidence.attacks_withheld = attacksWithheld;
+        report.evidence.attacks_withheld = agent?.AttacksWithheld ?? attacksWithheld;
+        report.evidence.gameplay_agent = useGameplayAgent;
+        report.evidence.puzzles_solved = actor.PuzzlesSolved;
+        if (agent != null)
+        {
+            report.evidence.agent_policy_actions = agent.PolicyActions;
+            report.evidence.agent_combat_actions = agent.CombatActions;
+            report.evidence.agent_recovery_actions = agent.RecoveryActions;
+            report.evidence.agent_objective = agent.Objective;
+        }
+        if (fell) report.evidence.end_reason = "fell";
+        // The gameplay agent leaves no movement samples; player_state.py reads its move rate from this.
+        report.evidence.distance_walked = walked;
 
         // Player-state measures.
         if (report.evidence.reached_exit) MarkObjective();
@@ -766,5 +845,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     {
         if (keyObjectives) actor.ItemCollected -= RememberPickup;
         actor.ItemCollected -= ReachObjective;
+        // Unsubscribe only: OnUnitEnd still reads the agent's counters, and the next episode replaces it.
+        agent?.Dispose();
     }
 }

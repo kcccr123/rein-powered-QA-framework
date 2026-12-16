@@ -1,14 +1,18 @@
 # -Level Cathedral builds the same trial on the cathedral (scene Cathedral), e.g.
 #   build.ps1 -Level Cathedral -Image qa-cathedral:arenas
-param([string] $Image = 'qa-catacombs-key-search-local:local', [ValidateSet('Catacombs', 'Cathedral')][string] $Level = 'Catacombs')
+# -Level Hell -GameRevision <hell-pcg-training commit> builds it on the Hell level (HellGenerationSettings).
+param([string] $Image = 'qa-catacombs-key-search-local:local', [ValidateSet('Catacombs', 'Cathedral', 'Hell')][string] $Level = 'Catacombs',
+      [string] $GameRevision = '')
 $ErrorActionPreference = 'Stop'
 $example = (Resolve-Path "$PSScriptRoot/../..").Path
 $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # Game sources for the Player: PCG candidate decoding and chest loot counts need this revision or later;
 # the exit key and enemy count actions need 00aaf89 or later; phase 1 (arena actions, the 20-feature player
 # state measures, basic-enemy arenas) needs f00903a or later; the cathedral (CathedralPolicyMapping, budded
-# arenas and puzzle rooms, the cathedral exit gate) needs 3ac9462 or later.
-$revision = '3ac9462ada073278c586e246da9acebac84e1114'
+# arenas and puzzle rooms, the cathedral exit gate) needs 3ac9462 or later; phase 2 (the full-game QA agent with
+# player-skill hooks, trial parameter gameplay_agent, move rate from distance_walked) needs cd5f411 or later.
+$revision = 'cd5f411398338043564cebd4993a1e8416ecb0f9'
+if ($GameRevision) { $revision = $GameRevision }
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -45,19 +49,9 @@ try {
     Copy-Item -LiteralPath "$example/Assets/Trials/CathedralTrial.cs.meta" -Destination "$assets/Trials/CatacombsTrial.cs.meta"
     Copy-Item -LiteralPath "$PSScriptRoot/BuildCatacombs.cs" -Destination "$assets/Editor"
     Copy-Item -LiteralPath "$example/Assets/Trials/DungeonNavigationTrial.cs" -Destination "$assets/Trials"
-    foreach ($file in 'ModelSensorGrid', 'ModelSensorPackage', 'ModelSensorSnapshot', 'ModelSensorTarget', 'QaDiscoveryMemory', 'QaMapNavigation', 'QaWaypointMapSearch', 'QaWaypointClearance', 'IQaNavigator', 'QaSemanticTarget', 'QaNavigationCoordinator') {
-        Copy-Item -Path "$example/Assets/PCGDungeon/Scripts/QA/$file.cs*" -Destination $qa
-    }
-    Copy-Item -Path "$game/Assets/PCGDungeon/Scripts/QA/QaNavigator4.cs*" -Destination $qa
-    foreach ($file in 'QaWaypointPolicyMapping', 'QaLocalMovementPolicyMapping') {
-        Copy-Item -Path "$example/Assets/PCGDungeon/Scripts/Policy/$file.cs*" -Destination "$assets/PCGDungeon/Scripts/Policy"
-    }
-    # Start from the pinned gameplay controller before applying the trial's adapter changes.
-    $controllerArchive = Join-Path $project 'qa-controller.tar'
-    git -C $game -c "safe.directory=$($game.Replace('\','/'))" archive "--output=$controllerArchive" $revision -- Assets/PCGDungeon/Scripts/QA/QaPlayerController.cs
-    if ($LASTEXITCODE -ne 0) { throw 'Could not read the Catacombs player controller' }
-    tar.exe -xf $controllerArchive -C $project
-    if ($LASTEXITCODE -ne 0) { throw 'Could not restore the Catacombs player controller' }
+    # From b99ac42 the game's own QA sources (sensors, navigator, player controller, QaGameplayAgent) are a
+    # superset of the example's copies and already carry the trial's key-pickup changes, so they are used
+    # as archived. Earlier revisions needed the example's sensor files and controller patches.
     New-Item -ItemType Directory -Force -Path "$assets/BuildSupport" | Out-Null
     Copy-Item -Path "$example/Assets/BuildSupport/*" -Destination "$assets/BuildSupport" -Recurse -Force
     Copy-Item -Path "$example/Assets/Settings/AppUISettings.asset*" -Destination "$assets/Settings" -Force
@@ -65,28 +59,9 @@ try {
     # The trial scene is named after the level; either way it holds the CatacombsTrial adapter.
     Copy-Item -LiteralPath "$example/Assets/Scenes/Cathedral.unity" -Destination "$assets/Scenes/$Level.unity" -Force
     Edit-Source "$assets/Scenes/$Level.unity" 'Cathedral' 'Catacombs'
-    # The pinned revision already has the Wall/LevelEnd schema and HitId constructor; only key reach differs.
+    # The old navigation loop's blocking-loot pickup still needs reach for non-convex key meshes.
     Edit-Source "$qa/QaPlayerController.cs" '        return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <=' '        if (hit is MeshCollider mesh && !mesh.convex) return System.Array.IndexOf(Physics.OverlapSphere(transform.position, interactRange), hit) >= 0 && CollectLoot(hit); // key meshes are non-convex
         return hit != null && (hit.ClosestPoint(transform.position) - transform.position).sqrMagnitude <='
-    Edit-Source "$qa/QaPlayerController.cs" 'private const float StepDurationSeconds' 'public const float StepDurationSeconds'
-    $playerController = "$qa/QaPlayerController.cs"
-    Edit-Source $playerController '    public QaEpisodeMetrics Metrics => metrics;' @'
-    public QaEpisodeMetrics Metrics => metrics;
-    public event Action<QaLootPickup> ItemCollected;
-'@
-    $playerSource = [IO.File]::ReadAllText($playerController)
-    if (!$playerSource.Contains('ItemCollected?.Invoke(loot);')) {
-        $playerSource = [regex]::Replace($playerSource, '(?m)^([ ]*)UseItem\(loot\.Item\);', '$1UseItem(loot.Item);' + "`n" + '$1ItemCollected?.Invoke(loot);')
-        [IO.File]::WriteAllText($playerController, $playerSource, $utf8)
-    }
-    Edit-Source "$qa/ModelSensorPackage.cs" '            Vector3 destination = collider.ClosestPoint(origin);' @'
-            // Catacombs keys use non-convex meshes, whose nearest point Unity does not support.
-            Vector3 destination;
-            if (collider is MeshCollider mesh && !mesh.convex)
-                destination = collider.bounds.ClosestPoint(origin);
-            else
-                destination = collider.ClosestPoint(origin);
-'@
     Edit-Source "$assets/Trials/DungeonNavigationTrial.cs" '        public int cave_walkable_tiles;' @'
         public int exit_keys_collected, exit_keys_required, exit_keys_placed, keys_seen, key_goals_assigned, key_goals_deferred, all_keys_step;
         public bool gate_anchor_used;
@@ -94,6 +69,7 @@ try {
         public float[] candidate_action;
         public CatacombsParameters catacombs;
         public CathedralParameters cathedral;
+        public HellParameters hell;
         public bool generation_failed;
         public int loot_spawned, chests_spawned, chests_opened, treasure_collected;
         public int enemies_spawned, enemy_attacks_started;
@@ -108,6 +84,10 @@ try {
         public float puzzle_par_seconds, puzzle_seconds, health_left_fraction;
         public int arenas, arenas_entered, arenas_cleared, arena_enemies_spawned;
         public string death_place;
+        public bool gameplay_agent;
+        public int puzzles_solved, agent_policy_actions, agent_combat_actions, agent_recovery_actions;
+        public string agent_objective;
+        public float distance_walked;
 '@
 
     $unity = 'C:/Program Files/Unity/Hub/Editor/6000.3.4f1/Editor/Unity.exe'
