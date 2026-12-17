@@ -1149,3 +1149,29 @@ about 7 minutes each.
 
 **Use.** Published as `Assets/DemoModels/PCGCatacombsBand/` on the game branch `final-demo` and used by the PCG tour
 demo in place of phase 2.
+
+
+## 2026-12-17: Flooded Caves and the player-profile Caves contract
+
+**Setup.** Game `final-demo` `8240ed9`: flooded caves (lava fills the cave except chambers around the encounter
+areas and winding land paths and bridges between them), monster swarms, the Imp/Brute/Caster mix, loot chests and
+telegraphed lava splashes, all in `CaveParameters`; `CavesPolicyMapping` decodes 14 actions around the authored
+flooded cave in `CavesSettings.asset`. The trial (`CatacombsTrial.cs`) now plays Caves (`build.ps1 -Level Caves`;
+no exit keys; splash evidence `lava_splashes`, `lava_splash_hits`, `lava_splash_damage`; splashes count as
+threatened damage). `pcg_qa_loop.py` has a `caves` level and an optional chest reward (`chests`, `chests_max`).
+The build is pinned to `8240ed9` (`374b494`), because the trial references `CavesPolicyMapping` and `LavaSplashes`.
+
+**Pre-training check** (`runs/pcg/caves-check-1217-024521`, image `qa-caves:profile`, 3 profiles x 4 seeds):
+
+| Setup | Cleared | Deaths | Damage | Kills | Enemies | Chests opened | Splashes / hits |
+|---|---|---|---|---|---|---|---|
+| Easy (all actions at the easy end) | 12/12 | 0 | 0.9 | 3.2 | 5.2 | 1.8 | 0 / 0 |
+| Authored (all zero) | 11/12 | 0 | 3.8 | 9.8 | 13.7 | 2.2 | 3.7 / 0.2 |
+| Hard (all actions at the hard end) | 7/12 | 5 | 7.0 | 16.8 | 35.3 | 0 | 4.7 / 0.1 |
+
+- The fast profile clears every setup (23 kills on hard); all 5 hard deaths are 0.6 s and 1.0 s players, and the
+  one authored miss is a 1.0 s / half-speed timeout. No generation failures.
+- Splashes rarely hit the QA agent: it walks off the marked tile within the 0.6 s warning.
+
+**Training** started: `Training/pcg-caves-profile.yaml` (fresh start, all 14 actions, reward v3 with the
+per-player band, kills up to 20, chests up to 3 at weight 0.5, 40 updates).
