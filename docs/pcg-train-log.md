@@ -816,7 +816,7 @@ The player state's move rate falls back to `distance_walked / steps` when the ag
   speed (+0.65 correlation).
 - `pcg-catacombs.onnx` matches the update 40 checkpoint (max difference 9e-8 on 30 random player states).
 - **Weak spots:**
-  - Generation failures rose (0-3 per update, 21 over the run), all from key layouts that don't fit. They score
+  - Generation failures rose (0-3 per update, 33 over the run; first recorded as 21, corrected 2026-12-17), all from key layouts that don't fit. They score
     -1, so the model is learning to avoid them, but they cost reward.
   - The slowest movers (speed 0.5) still have the lowest reward (1.4-2.0) and clear rate (0.72-0.85).
   - Fast-reaction players take almost no damage (about 0.4, below the [2, 6] band), so pressure for them comes
@@ -1113,3 +1113,39 @@ the reward, these checks measured how low the 1.0 s players' death rate can go.
 - **Then** run longer, judged by the evaluation above.
 - Training longer with the current reward alone is not worth it: it has levelled off, and what limits it is the
   kill cap.
+
+
+## 2026-12-17: Catacombs phase 2 with the per-player damage band (`runs/pcg/1216-211048`)
+
+**Setup.** Resumed from Catacombs phase 2 (`runs/pcg/1216-035159`, update 40) with the same players, actions, trial
+and image (`qa-catacombs:phase2`). One change: the reward's damage band now scales with the player profile, as in
+Cathedral phase 2 (`band_min_scale: 0.4`, `band_reaction_weight: 0.7`, `band_reaction_max: 1.0`,
+`band_speed_min: 0.5`). Config: `Training/pcg-catacombs-phase2-band.yaml` in the game repo. 40 updates,
+about 7 minutes each.
+
+**Result** (last 5 updates of each run; the reward differs between the runs, so reward is not compared):
+
+| | Phase 2 | Per-player band |
+|---|---|---|
+| Training clears | 0.90 | 0.92 |
+| Deaths | 0.008 | 0.006 |
+| Median steps to clear | 3310 | 3003 |
+| Generation failures (whole run) | 33 | 33 |
+| Enemy count action vs reaction | -0.88 | -0.93 |
+| Arena enemies action vs reaction | -0.42 | -0.92 |
+| Damage at 0 s reaction | 0.31-0.58 | 0.39-0.52 |
+
+- The model pushes harder for fast-reaction players: about 9.9 enemies per level at 0 s reaction (8.6 in phase 2)
+  and larger arena fights. Players with 1.0 s reaction get 4.6-5.0 enemies and smaller arena fights.
+- **The band did not raise damage for fast-reaction players.** The QA agent at 0 s reaction is rarely hit by any
+  level the seven trained actions can make. More pressure for them needs a new control (for example enemy
+  windup, which the Catacombs parameters have but this model does not set).
+- Players with 1.0 s reaction and half speed still clear least (0.85); update 40 had a 0.12 death rate for them.
+- The gains over phase 2 are small and may be within training noise; neither run has a held-out evaluation.
+- The ONNX export (`pcg-catacombs.onnx`, SHA-256 `4564341E...C83E`) matches the update 40 checkpoint to within
+  `1.8e-7` on 30 random player states.
+- Generation failures: 33 in each run (phase 2: 33 key layouts that did not fit; this run: 30 key layouts and 3 other
+  generation failures). Phase 2's entry above first said 21; corrected.
+
+**Use.** Published as `Assets/DemoModels/PCGCatacombsBand/` on the game branch `final-demo` and used by the PCG tour
+demo in place of phase 2.
