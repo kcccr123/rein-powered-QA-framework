@@ -8,15 +8,15 @@ using UnityEngine;
 
 public static class BuildCatacombs
 {
-    // -qaLevel Catacombs (default), Cathedral or Hell: the level the settings generate and the scene built.
+    // -qaLevel Catacombs (default), Cathedral, Hell or Caves: the level the settings generate and the scene built.
     private static DungeonType Level()
     {
         string[] args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, "-qaLevel");
         if (index < 0 || index + 1 >= args.Length) return DungeonType.Catacombs;
         DungeonType level = (DungeonType)Enum.Parse(typeof(DungeonType), args[index + 1]);
-        if (level != DungeonType.Catacombs && level != DungeonType.Cathedral && level != DungeonType.Hell)
-            throw new ArgumentException("-qaLevel must be Catacombs, Cathedral or Hell");
+        if (level != DungeonType.Catacombs && level != DungeonType.Cathedral && level != DungeonType.Hell && level != DungeonType.Caves)
+            throw new ArgumentException("-qaLevel must be Catacombs, Cathedral, Hell or Caves");
         return level;
     }
 
@@ -24,8 +24,10 @@ public static class BuildCatacombs
     {
         DungeonType levelType = Level();
         string scene = $"Assets/Scenes/{levelType}.unity";
-        // Hell has its own settings asset (its prefabs, monsters and Hell Settings); the others share Settings.asset.
+        // Hell and the Caves have their own settings assets (prefabs, monsters, level settings); the others share
+        // Settings.asset.
         string settingsPath = levelType == DungeonType.Hell ? "Assets/PCGDungeon/Settings/HellGenerationSettings.asset"
+            : levelType == DungeonType.Caves ? "Assets/PCGDungeon/Settings/CavesSettings.asset"
             : "Assets/PCGDungeon/Settings/Settings.asset";
         var settings = AssetDatabase.LoadAssetAtPath<GenerationSettings>(settingsPath);
         settings.generation.dungeonType = levelType;

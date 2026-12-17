@@ -4,8 +4,8 @@ using System.IO;
 using Kcccr.QaFramework;
 using UnityEngine;
 
-// Plays PCG candidates on the Catacombs, or on the Cathedral when the build sets the settings' level to it
-// (build.ps1 -Level Cathedral). Both share the key gate, arenas and player-state measures.
+// Plays PCG candidates on the Catacombs, or on the Cathedral, Hell or Caves when the build sets the settings' level to it
+// (build.ps1 -Level Cathedral|Hell|Caves). All share the player-state measures.
 public sealed class CatacombsTrial : DungeonNavigationTrial
 {
     [SerializeField] private PcgDungeonManager manager;
@@ -39,10 +39,11 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private int returnTrailIndex, trailTargetStart;
     private Candidate[] candidates;
     private Candidate candidate;
-    private bool cathedral, hell;
+    private bool cathedral, hell, caves;
     private CatacombsParameters generated;
     private CathedralParameters generatedCathedral;
     private HellParameters generatedHell;
+    private CaveParameters generatedCaves;
     private bool generationFailed;
     private TreasureChest[] chests;
     private int looseLootSpawned;
@@ -197,8 +198,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         var settings = generator.GenerationSettings;
         cathedral = settings.generation.dungeonType == DungeonType.Cathedral;
         hell = settings.generation.dungeonType == DungeonType.Hell;
-        if (!cathedral && !hell && settings.generation.dungeonType != DungeonType.Catacombs)
-            throw new InvalidOperationException("The trial scene is not set to generate catacombs, a cathedral or hell");
+        caves = settings.generation.dungeonType == DungeonType.Caves;
+        if (!cathedral && !hell && !caves && settings.generation.dungeonType != DungeonType.Catacombs)
+            throw new InvalidOperationException("The trial scene is not set to generate catacombs, a cathedral, hell or caves");
         PcgGenerationParameters parametersForSeed;
         if (candidates.Length > 0)
         {
@@ -213,7 +215,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         {
             candidate = null;
             Seed = checked(830000 + seedOffset + episodeIndex);
-            if (cathedral || hell)
+            if (cathedral || hell || caves)
                 parametersForSeed = LevelParameters(Seed, null);
             else
             {
@@ -222,11 +224,12 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
                 parametersForSeed = PcgPolicyMapping.Parameters(Seed, roomCount, settings);
             }
         }
-        generated = cathedral || hell ? null : parametersForSeed.Catacombs ?? settings.generation.catacombs;
+        generated = cathedral || hell || caves ? null : parametersForSeed.Catacombs ?? settings.generation.catacombs;
         generatedCathedral = cathedral ? parametersForSeed.Cathedral : null;
         generatedHell = hell ? parametersForSeed.Hell : null;
-        // The keys this level asks for: the candidate's decoded count. Hell has no exit key.
-        requiredKeys = hell ? 0 : cathedral ? generatedCathedral.ExitKeyCount : generated.ExitKeyCount;
+        generatedCaves = caves ? parametersForSeed.Caves : null;
+        // The keys this level asks for: the candidate's decoded count. Hell and the Caves have no exit key.
+        requiredKeys = hell || caves ? 0 : cathedral ? generatedCathedral.ExitKeyCount : generated.ExitKeyCount;
         generationFailed = !manager.GenerateDungeon(parametersForSeed);
         if (generationFailed)
         {
@@ -236,13 +239,13 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             PcgGenerationParameters fallback = LevelParameters(Seed, null);
             if (candidate == null || !manager.GenerateDungeon(fallback))
                 throw new InvalidOperationException(settings.generation.dungeonType + " generation failed for seed " + Seed);
-            requiredKeys = hell ? 0 : cathedral ? fallback.Cathedral.ExitKeyCount : fallback.Catacombs.ExitKeyCount;
+            requiredKeys = hell || caves ? 0 : cathedral ? fallback.Cathedral.ExitKeyCount : fallback.Catacombs.ExitKeyCount;
         }
 
         var exit = generator.GetComponentInChildren<QaExitZone>();
         gate = exit.GetComponent<ExitKeyGate>();
-        // Hell's exit waits for its arenas, not for keys.
-        if (gate == null && !hell) throw new InvalidOperationException("Missing exit key gate for seed " + Seed);
+        // Hell's exit waits for its arenas, not for keys; the Caves' exit is open.
+        if (gate == null && !hell && !caves) throw new InvalidOperationException("Missing exit key gate for seed " + Seed);
         invalidKeyLayout = (gate != null ? gate.RequiredKeys : 0) != requiredKeys;
         // Current generators already tag the exit; add the tag only when it is missing.
         var exitTarget = exit.GetComponent<ModelSensorTarget>() ?? exit.gameObject.AddComponent<ModelSensorTarget>();
@@ -301,6 +304,8 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private PcgGenerationParameters LevelParameters(int seed, float[] action)
     {
         var settings = generator.GenerationSettings;
+        if (caves)
+            return CavesPolicyMapping.Parameters(seed, action ?? new float[CavesPolicyMapping.ActionSize], settings);
         if (hell)
             return HellPolicyMapping.Parameters(seed, action ?? new float[HellPolicyMapping.ActionSize], settings);
         if (cathedral)
@@ -343,6 +348,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         seenEnemies.Clear();
         trackedEnemies.AddRange(enemies);
         damageThreatened = 0f;
+        // A Caves lava splash threatens its damage like an enemy attack (unsubscribed in CloseEpisode).
+        LavaSplashes.SplashStarted -= CountSplash;
+        LavaSplashes.SplashStarted += CountSplash;
         encounters = generator.GetComponentsInChildren<BossRoomEncounter>();
         encounterStarted = new bool[encounters.Length];
         encounterTracked = new int[encounters.Length];
@@ -781,6 +789,11 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.catacombs = generated;
         report.evidence.cathedral = generatedCathedral;
         report.evidence.hell = generatedHell;
+        report.evidence.caves = generatedCaves;
+        LavaSplashes splashes = generator.GetComponentInChildren<LavaSplashes>();
+        report.evidence.lava_splashes = splashes != null ? splashes.Splashes : 0;
+        report.evidence.lava_splash_hits = splashes != null ? splashes.Hits : 0;
+        report.evidence.lava_splash_damage = splashes != null ? splashes.DamageDealt : 0f;
         report.evidence.chests_spawned = chests.Length;
         report.evidence.loot_spawned = looseLootSpawned;
         foreach (var chest in chests)
@@ -841,6 +854,8 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         return report;
     }
 
+    private void CountSplash(float damage) => damageThreatened += damage;
+
     // Where the player died: an arena, a puzzle room, the exit room, another room, or between rooms.
     private string DeathPlace(Vector3 position)
     {
@@ -859,6 +874,7 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     {
         if (keyObjectives) actor.ItemCollected -= RememberPickup;
         actor.ItemCollected -= ReachObjective;
+        LavaSplashes.SplashStarted -= CountSplash;
         // Unsubscribe only: OnUnitEnd still reads the agent's counters, and the next episode replaces it.
         agent?.Dispose();
     }

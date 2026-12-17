@@ -1,7 +1,7 @@
 # -Level Cathedral builds the same trial on the cathedral (scene Cathedral), e.g.
 #   build.ps1 -Level Cathedral -Image qa-cathedral:arenas
-# -Level Hell builds it on the Hell level (HellGenerationSettings). -GameRevision overrides the pinned game commit.
-param([string] $Image = 'qa-catacombs-key-search-local:local', [ValidateSet('Catacombs', 'Cathedral', 'Hell')][string] $Level = 'Catacombs',
+# -Level Hell builds it on the Hell level (HellGenerationSettings), -Level Caves on the Caves (CavesSettings). -GameRevision overrides the pinned game commit.
+param([string] $Image = 'qa-catacombs-key-search-local:local', [ValidateSet('Catacombs', 'Cathedral', 'Hell', 'Caves')][string] $Level = 'Catacombs',
       [string] $GameRevision = '')
 $ErrorActionPreference = 'Stop'
 $example = (Resolve-Path "$PSScriptRoot/../..").Path
@@ -11,8 +11,10 @@ $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # state measures, basic-enemy arenas) needs f00903a or later; the cathedral (CathedralPolicyMapping, budded
 # arenas and puzzle rooms, the cathedral exit gate) needs 3ac9462 or later; phase 2 (the full-game QA agent with
 # player-skill hooks, trial parameter gameplay_agent, move rate from distance_walked) needs cd5f411 or later; Hell
-# (HellPolicyMapping, which the trial now references for every level) needs 980d379 (hell-pcg-training) or later.
-$revision = '33f5944a449acc4506670964c0d3c0530042309f'
+# (HellPolicyMapping, which the trial now references for every level) needs 980d379 (hell-pcg-training) or later;
+# the Caves (CavesPolicyMapping and LavaSplashes, which the trial references for every level) need 8240ed9
+# (final-demo) or later.
+$revision = '8240ed900277c01886406273b497a6ac817cdc4c'
 if ($GameRevision) { $revision = $GameRevision }
 $buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
@@ -71,6 +73,9 @@ try {
         public CatacombsParameters catacombs;
         public CathedralParameters cathedral;
         public HellParameters hell;
+        public CaveParameters caves;
+        public int lava_splashes, lava_splash_hits;
+        public float lava_splash_damage;
         public bool generation_failed;
         public int loot_spawned, chests_spawned, chests_opened, treasure_collected;
         public int enemies_spawned, enemy_attacks_started;
