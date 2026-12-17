@@ -1175,3 +1175,49 @@ The build is pinned to `8240ed9` (`374b494`), because the trial references `Cave
 
 **Training** started: `Training/pcg-caves-profile.yaml` (fresh start, all 14 actions, reward v3 with the
 per-player band, kills up to 20, chests up to 3 at weight 0.5, 40 updates).
+
+## 2026-12-17: Player-profile Caves model (`runs/pcg/1217-024830`)
+
+**Run.** `Training/pcg-caves-profile.yaml`, 40 of 40 updates, exit 0, about 8 hours, 3,840 levels, **0** generation
+failures.
+
+| | First 5 updates | Middle 5 | Last 5 |
+|---|---|---|---|
+| Reward | 1.755 | 1.895 | 1.933 |
+| Clears | 0.929 | 0.929 | 0.900 |
+| Deaths | 0.035 | 0.048 | 0.058 |
+| Pressure | 0.37 | 0.40 | 0.44 |
+| Content | 0.47 | 0.59 | 0.62 |
+| Enemies / kills per level | 13.9 / 8.7 | 18.4 / 11.4 | 21.8 / 14.0 |
+| Damage | 2.31 | 2.96 | 3.17 |
+| Chests opened (of 3) | 1.3 | - | 1.7 |
+
+- The model adapts to reaction time. Correlations of the last-5 mean action with reaction: enemy count -0.87, swarm
+  count -0.94, caster weight -0.80, loot -0.69, lava flood -0.67, splash damage -0.66, enemy windup +0.74. Enemies per
+  level fall from about 25 (0 s) to 16-18 (1.0 s): correlation -0.94. Damage rises with reaction time (+0.95), as
+  the per-player band allows.
+- Speed matters less; the largest speed effect is fewer brutes for slow movers (-0.77).
+- Every profile gets more lava (flood action +0.09 to +0.41) and more loot (+0.13 to +0.57) than the authored cave.
+- **Weak spot:** 1.0 s players clear less by the end (0.85 / 0.72 / 0.68 at speed 1 / 0.75 / 0.5, from 0.90 /
+  0.82 / 0.82) and account for most deaths. Their reward fell slightly (for example 1.26 to 1.09 at half speed), so the policy
+  is trading their clears for content it is rewarded for elsewhere.
+- Splash evidence is not kept in `candidates.jsonl`, so training-time splash hits are not known.
+- Reward is noisy from update to update (1.57-2.18 over the run).
+
+**Export.** `pcg-caves.onnx` matches `checkpoints/update-0040.zip` to within `1.2e-7`
+(`Training/pcg_onnx_check.py`). New-player action is close to zero (largest: swarm count +0.20, lava flood +0.11).
+Published on game `final-demo` as `Assets/DemoModels/PCGCavesProfile/` (SHA-256 `B5ABBF70…2193`) and wired into the
+PCG tour's Caves slot.
+
+**Tour check** (Caves only, 8 rounds, `-tourLevel 1 -tourRounds 8`):
+
+| Bot | Cleared | Deaths | Kills | Damage |
+|---|---|---|---|---|
+| Fast, authored cave | 8/8 | 0 | 2-11 | 0 |
+| Fast, model | 8/8 | 0 | 10-29 | 0-2.7 |
+| Slow, authored cave | 6/8 | 2 | 6-14 | 3-7 |
+| Slow, model | 7/8 | 1 | 5-17 | 1.8-10.8 |
+
+The fast bot is pushed to about 1.4x enemies, 3 swarms of 5 and 5 chests by round 8. After the slow bot died in
+round 3, the model turned swarm count negative, slowed enemy windup to about 1.3x and cut splash damage. Not yet
+evaluated on held-out seeds or with keyboard play.
