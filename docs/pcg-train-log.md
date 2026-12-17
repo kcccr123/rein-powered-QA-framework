@@ -1054,3 +1054,62 @@ The first model cleared 0.70-0.80 for these players.
   step for them.
 - Preliminary: one run per mapping, 40 updates, not evaluated on held-out seeds. The two runs' differences outside
   monsters per wave may be noise.
+
+## 2026-12-16: Hell floor check for the slowest players
+
+**Question:** should the Hell model be trained longer? The retrain had levelled off: reward was 1.94 over updates
+18-22 and 2.05 over 36-40, and the last 10 updates ranged from 1.68 to 2.28 with no clear trend. Before changing
+the reward, these checks measured how low the 1.0 s players' death rate can go.
+
+**Planned steps:**
+1. Floor check: play the 1.0 s players on the easiest Hell settings (no training).
+2. Reward changes, based on step 1:
+   - raise `kills_max` or reward the extra waves and boss rooms cleared;
+   - a stronger death penalty for low-skill players;
+   - soften the room-count skew at the low end.
+3. A longer run (about 80-100 updates), evaluated against the current model on held-out seeds.
+
+**Step 1: floor check** (`runs/pcg/floor-1216-195644`):
+- Image `qa-hell:prelim` (game 33f5944), full-game QA agent, the three 1.0 s-reaction players (speed 1.0, 0.75
+  and 0.5).
+- 8 seeds per player per setup; the same seeds in every setup.
+
+| Setup | Settings | Cleared | Deaths | Damage taken | Median steps to clear |
+|---|---|---|---|---|---|
+| Plain | All-zero action: today's Hell (4 rooms, random 1-3 monsters, 1 Warden) | 21/24 | 3 | 7.3 | 522 |
+| Easiest, 4 rooms | 1 wave of 1 monster, 1 boss room, health ×0.5, windup ×1.4, 6 crates | 24/24 | 0 | 1.2 | 300 |
+| Easiest, 2 rooms | As above with 2 rooms | 24/24 | 0 | 0.7 | 99 |
+
+- The QA agent can clear every Hell level at 1.0 s reaction once the level is easy enough. A model can reach a
+  death rate of 0 for these players, and fewer rooms are not needed for that.
+- All 3 plain deaths came in the last arena, after 3 arenas were won.
+
+**Step 1b: the model's own settings** (`runs/pcg/floor-model-1216-195804`):
+- During training, each level's action is sampled around the model's mean. These players' wave and boss-room
+  actions average just below 0, so sampled actions above 0 often add a second wave or Warden. The training clear
+  rates therefore include that sampling.
+- This check plays each 1.0 s profile's mean action over the last 5 updates of `1216-172859`, on the same seeds as
+  above. That decodes to 4 rooms, 1 wave of 2 monsters, 1 boss room, health ×0.90, windup ×1.26 and 4 crates
+  (speed 1.0 profile; the other two are close).
+- This is an approximation: the deployed model's output also depends on each player's recent history.
+
+| Setup | Cleared | Deaths | Damage taken | Kills per level |
+|---|---|---|---|---|
+| Plain (repeated, identical to step 1) | 21/24 | 3 | 7.3 | 7.2 |
+| Model mean settings | 24/24 | 0 | 5.6 | 8.0 |
+
+- With its own settings, the model clears every level for the 1.0 s players. It also lands where the damage band
+  aims (more damage than the easiest setup, no deaths) and gets more kills than plain Hell.
+- The 15-30% deaths reported for these players during training came from exploration, not from the model's
+  choices. With 24 levels at a 15% death rate, about 4 deaths would be expected; 0 happened.
+
+**Revised plan:**
+- **Drop** the stronger death penalty and the softer room-count skew. The slow players do not need them.
+- **Add an evaluation that does not sample:** play the mean action for each profile on held-out seeds, every few
+  updates and at the end. The training clear and death rates overstate how often the deployed model kills slow
+  players, so they should not be used to judge it.
+- **Keep** the reward change for fast players: they pass the 24-kill cap, so raise `kills_max` or reward the extra
+  waves and boss rooms they clear.
+- **Then** run longer, judged by the evaluation above.
+- Training longer with the current reward alone is not worth it: it has levelled off, and what limits it is the
+  kill cap.
