@@ -1,8 +1,9 @@
 # -Level Cathedral builds the same trial on the cathedral (scene Cathedral), e.g.
 #   build.ps1 -Level Cathedral -Image qa-cathedral:arenas
 # -Level Hell builds it on the Hell level (HellGenerationSettings), -Level Caves on the Caves (CavesSettings). -GameRevision overrides the pinned game commit.
+# Add -CavesGuards to -Level Caves for the nine-output policy instead of the flooded Caves.
 param([string] $Image = 'qa-catacombs-key-search-local:local', [ValidateSet('Catacombs', 'Cathedral', 'Hell', 'Caves')][string] $Level = 'Catacombs',
-      [string] $GameRevision = '')
+      [string] $GameRevision = '', [switch] $WindowsPlayer, [switch] $CavesGuards)
 $ErrorActionPreference = 'Stop'
 $example = (Resolve-Path "$PSScriptRoot/../..").Path
 $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
@@ -15,8 +16,13 @@ $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # the Caves (CavesPolicyMapping and LavaSplashes, which the trial references for every level) need 8240ed9
 # (final-demo) or later.
 $revision = '8240ed900277c01886406273b497a6ac817cdc4c'
+if ($CavesGuards) {
+    if ($Level -ne 'Caves') { throw '-CavesGuards requires -Level Caves' }
+    $revision = '4ddefe12acae36c67d44a047005a1e201e3f0d07'
+}
 if ($GameRevision) { $revision = $GameRevision }
-$buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/catacombs-build").FullName
+$buildName = if ($CavesGuards) { 'caves-build' } else { 'catacombs-build' }
+$buildRoot = (New-Item -ItemType Directory -Force -Path "$example/runs/$buildName").FullName
 $dockerProject = Join-Path $buildRoot 'UnityProject'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -49,6 +55,18 @@ try {
     $assets = Join-Path $project 'Assets'
     $qa = Join-Path $assets 'PCGDungeon/Scripts/QA'
     Copy-Item -LiteralPath "$PSScriptRoot/CatacombsTrial.cs" -Destination "$assets/Trials"
+    if ($CavesGuards) {
+        # Overlay the Caves contract from the sibling game when using the pinned base.
+        if (!$GameRevision) {
+            foreach ($file in 'Generation/CaveParameters.cs', 'Generation/Generator.Caves.cs', 'Generation/CaveLayout.cs',
+                     'Policy/CavePolicyMapping.cs', 'Policy/PcgPolicyRunner.cs') {
+                Copy-Item -LiteralPath "$game/Assets/PCGDungeon/Scripts/$file" -Destination "$assets/PCGDungeon/Scripts/$file" -Force
+            }
+            Copy-Item -LiteralPath "$game/Assets/PCGDungeon/Settings/CavesSettings.asset" -Destination "$assets/PCGDungeon/Settings" -Force
+        }
+        $trial = "$assets/Trials/CatacombsTrial.cs"
+        [IO.File]::WriteAllText($trial, "#define CAVES_GUARDS`n" + [IO.File]::ReadAllText($trial), $utf8)
+    }
     Copy-Item -LiteralPath "$example/Assets/Trials/CathedralTrial.cs.meta" -Destination "$assets/Trials/CatacombsTrial.cs.meta"
     Copy-Item -LiteralPath "$PSScriptRoot/BuildCatacombs.cs" -Destination "$assets/Editor"
     Copy-Item -LiteralPath "$example/Assets/Trials/DungeonNavigationTrial.cs" -Destination "$assets/Trials"
@@ -100,7 +118,8 @@ try {
     $manifest = "$project/Packages/manifest.json"
     [IO.File]::WriteAllText($manifest, [IO.File]::ReadAllText($manifest), $utf8)
     $log = Join-Path $buildRoot 'unity-build.log'
-    $arguments = "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Linux64 -executeMethod BuildCatacombs.Build -qaLevel $Level -logFile `"$log`""
+    $target = if ($WindowsPlayer) { 'Win64' } else { 'Linux64' }
+    $arguments = "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget $target -executeMethod BuildCatacombs.Build -qaLevel $Level -logFile `"$log`""
     $editor = Start-Process -FilePath $unity -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
     if ($editor.ExitCode -ne 0) { throw "Unity build failed ($($editor.ExitCode)). See $log" }
 }
@@ -108,5 +127,6 @@ finally {
     subst.exe $drive /D
 }
 
+if ($WindowsPlayer) { return }
 docker build --file "$PSScriptRoot/Dockerfile" --tag $Image "$dockerProject/Build/Linux"
 if ($LASTEXITCODE -ne 0) { throw "$Level image build failed." }

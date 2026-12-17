@@ -63,11 +63,12 @@ public static class BuildCatacombs
         EditorSceneManager.SaveScene(generator.gameObject.scene);
         PlayerSettings.productName = $"{levelType} QA Trial";
         PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
+        bool windows = EditorUserBuildSettings.activeBuildTarget == BuildTarget.StandaloneWindows64;
         var build = BuildPipeline.BuildPlayer(new BuildPlayerOptions
         {
             scenes = scenes,
-            locationPathName = "Build/Linux/CatacombsTrials.x86_64",
-            target = BuildTarget.StandaloneLinux64,
+            locationPathName = windows ? $"Build/Windows/{levelType}Trials.exe" : "Build/Linux/CatacombsTrials.x86_64",
+            target = windows ? BuildTarget.StandaloneWindows64 : BuildTarget.StandaloneLinux64,
             options = BuildOptions.None,
             extraScriptingDefines = new[] { "APP_UI_EDITOR_ONLY" }
         });

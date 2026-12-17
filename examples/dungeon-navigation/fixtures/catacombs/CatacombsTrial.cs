@@ -43,7 +43,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private CatacombsParameters generated;
     private CathedralParameters generatedCathedral;
     private HellParameters generatedHell;
+#if !CAVES_GUARDS
     private CaveParameters generatedCaves;
+#endif
     private bool generationFailed;
     private TreasureChest[] chests;
     private int looseLootSpawned;
@@ -227,7 +229,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         generated = cathedral || hell || caves ? null : parametersForSeed.Catacombs ?? settings.generation.catacombs;
         generatedCathedral = cathedral ? parametersForSeed.Cathedral : null;
         generatedHell = hell ? parametersForSeed.Hell : null;
+#if !CAVES_GUARDS
         generatedCaves = caves ? parametersForSeed.Caves : null;
+#endif
         // The keys this level asks for: the candidate's decoded count. Hell and the Caves have no exit key.
         requiredKeys = hell || caves ? 0 : cathedral ? generatedCathedral.ExitKeyCount : generated.ExitKeyCount;
         generationFailed = !manager.GenerateDungeon(parametersForSeed);
@@ -304,8 +308,12 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     private PcgGenerationParameters LevelParameters(int seed, float[] action)
     {
         var settings = generator.GenerationSettings;
+#if CAVES_GUARDS
+        if (caves) return CavePolicyMapping.Parameters(seed, settings, action);
+#else
         if (caves)
             return CavesPolicyMapping.Parameters(seed, action ?? new float[CavesPolicyMapping.ActionSize], settings);
+#endif
         if (hell)
             return HellPolicyMapping.Parameters(seed, action ?? new float[HellPolicyMapping.ActionSize], settings);
         if (cathedral)
@@ -348,9 +356,11 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         seenEnemies.Clear();
         trackedEnemies.AddRange(enemies);
         damageThreatened = 0f;
+#if !CAVES_GUARDS
         // A Caves lava splash threatens its damage like an enemy attack (unsubscribed in CloseEpisode).
         LavaSplashes.SplashStarted -= CountSplash;
         LavaSplashes.SplashStarted += CountSplash;
+#endif
         encounters = generator.GetComponentsInChildren<BossRoomEncounter>();
         encounterStarted = new bool[encounters.Length];
         encounterTracked = new int[encounters.Length];
@@ -473,7 +483,11 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
             // A full clear needs every key, lever and arena, as in the agent's evaluation.
             agent = new QaGameplayAgent(actor, actor.GetComponent<ModelSensorPackage>(), Predict, Seed,
                 QaGameplayAgent.CathedralActionDeviation, keys, levers, encounters.Length,
+#if CAVES_GUARDS
+                surveyCatacombs: !cathedral && !caves)
+#else
                 surveyCatacombs: !cathedral)
+#endif
             {
                 ReactionSeconds = reactionSteps * QaPlayerController.StepDurationSeconds,
                 MoveSpeedScale = MoveSpeedScale,
@@ -789,11 +803,13 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         report.evidence.catacombs = generated;
         report.evidence.cathedral = generatedCathedral;
         report.evidence.hell = generatedHell;
+#if !CAVES_GUARDS
         report.evidence.caves = generatedCaves;
         LavaSplashes splashes = generator.GetComponentInChildren<LavaSplashes>();
         report.evidence.lava_splashes = splashes != null ? splashes.Splashes : 0;
         report.evidence.lava_splash_hits = splashes != null ? splashes.Hits : 0;
         report.evidence.lava_splash_damage = splashes != null ? splashes.DamageDealt : 0f;
+#endif
         report.evidence.chests_spawned = chests.Length;
         report.evidence.loot_spawned = looseLootSpawned;
         foreach (var chest in chests)
@@ -854,7 +870,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
         return report;
     }
 
+#if !CAVES_GUARDS
     private void CountSplash(float damage) => damageThreatened += damage;
+#endif
 
     // Where the player died: an arena, a puzzle room, the exit room, another room, or between rooms.
     private string DeathPlace(Vector3 position)
@@ -874,7 +892,9 @@ public sealed class CatacombsTrial : DungeonNavigationTrial
     {
         if (keyObjectives) actor.ItemCollected -= RememberPickup;
         actor.ItemCollected -= ReachObjective;
+#if !CAVES_GUARDS
         LavaSplashes.SplashStarted -= CountSplash;
+#endif
         // Unsubscribe only: OnUnitEnd still reads the agent's counters, and the next episode replaces it.
         agent?.Dispose();
     }
