@@ -976,3 +976,81 @@ decoded from 11 actions by `HellPolicyMapping`:
 - Monster type and cover crates barely matter to the reward yet. They need a measure of their own (for example,
   damage taken by monster type) before the model can tune them.
 - Preliminary: 40 short updates, one run, not evaluated on held-out seeds.
+
+## 2026-12-16: Hell retrain with recentred monsters per wave
+
+**Mapping fix** (game branch `hell-pcg-training`, 33f5944; image `qa-hell:prelim` rebuilt, framework 6aee464):
+- Monsters per wave was `3 + 2a`, so an action near 0 gave 3 per wave, one more than the settings' average of 2
+  (random 1-3). Reaching 2 needed an action below -0.25 and reaching 1 needed -0.75, which the first model never
+  reached.
+- It is now centred on the settings' average: `round(2 + 3a)`, clamped to 1-5. An action of -0.17 or lower
+  gives 1, near 0 gives 2, 0.5 gives 4 and 1 gives 5. An action of exactly 0 still keeps today's random roll, so
+  untrained levels are unchanged.
+- `HellParameterVerification` checks the new values. The 40 baseline levels are still identical.
+- The pre-training check on the rebuilt image matched the earlier one: plain levels 23/24, two-wave levels 20/24.
+
+**Training loop fix** (Hell branch, 3a0f3de):
+- The first retrain (run `runs/pcg/1216-170243`) stopped at update 6. One of the six game containers saved all 16
+  of its levels and then reported "Unity did not exit after the saved acknowledgement", which the loop treated as
+  a failed update.
+- The loop now keeps an update's results when every level has an episode, even if the suite exits with an error,
+  and prints a warning. If episodes are missing, it retries the update once in a `u000Nr` folder before failing.
+  A test covers both cases (38 tests pass).
+- The restarted run below did not hit the hang, so neither path was used.
+
+**Result** (run `runs/pcg/1216-172859`, same config and seed as `1216-133839`, 40 updates):
+
+| Run | Updates | Reward | Clear rate | Deaths | Kills per level | Damage taken |
+|---|---|---|---|---|---|---|
+| First model (1216-133839) | 36-40 | 1.99 | 0.92 | 0.08 | 17.4 | 3.8 |
+| Retrain (1216-172859) | 1-5 | 1.64 | 0.89 | 0.11 | 11.1 | 4.0 |
+| Retrain (1216-172859) | 36-40 | 2.05 | 0.93 | 0.07 | 20.4 | 3.5 |
+
+**Monsters per wave now reach 2 for slow players** (decoded from the mean action of the last 5 updates;
+correlation with reaction time -0.87):
+
+| Reaction | Speed 1.0 | Speed 0.75 | Speed 0.5 |
+|---|---|---|---|
+| 0 s | 4 | 4 | 4 |
+| 0.3 s | 4 | 4 | 3 |
+| 0.6 s | 4 | 4 | 3 |
+| 1.0 s | 2 | 2 | 2 |
+
+The first model gave 4 per wave to fast players and 3 to the slowest.
+
+**1.0 s players, last 5 updates:**
+
+| Speed | Clear rate | Damage taken |
+|---|---|---|
+| 1.0 | 0.70 | 6.4 |
+| 0.75 | 0.78 | 5.2 |
+| 0.5 | 0.85 | 5.7 |
+
+The first model cleared 0.70-0.80 for these players.
+
+- They still die 15-30% of the time. The fewer monsters helped little: within one seed this is no clear change
+  from the first model.
+- Damage taken correlates +0.96 with reaction time. Two monsters per wave over 4 rooms still hurt a 1.0 s player
+  more than four hurt a fast one.
+
+**Other decoded settings:**
+- **Kills:** 31-33 per level for 0 s players at speed 1.0 and 0.75, above the 24-kill cap, so the cap now limits
+  the fast players. 1.0 s players get 9-12.
+- **Enemy health** is lower for everyone (×0.81-0.90). This is a change from the first model, which gave fast
+  players ×1.06. Fast players now get more, weaker monsters.
+- **Windup** is longer for everyone (×1.23-1.32), as before.
+- **Rooms** smaller for fast players (×0.89-0.90) than for slow ones (×0.95-0.97).
+- **Cover crates:** about 4 for fast players, about 4.5 for slow ones.
+- **Rooms to clear** stay at 4, **waves** at 1 and **boss rooms** at 1 for every profile. The slowest profile's
+  room-count action (-0.28) is still inside the dead zone.
+- `pcg-hell.onnx` matches the update 40 checkpoint (max difference 1.8e-7 on 30 random player states).
+
+**Weak spots and next steps:**
+- 1.0 s players need an easier end than 2 monsters per wave. Possible levers:
+  - one monster per wave, which needs the model to push below -0.17;
+  - fewer rooms, which needs an action below -0.8 under the current skew;
+  - a stronger death penalty for those players.
+- The fast players pass the kill cap, so raising `kills_max` or rewarding waves and boss rooms is now the next
+  step for them.
+- Preliminary: one run per mapping, 40 updates, not evaluated on held-out seeds. The two runs' differences outside
+  monsters per wave may be noise.
