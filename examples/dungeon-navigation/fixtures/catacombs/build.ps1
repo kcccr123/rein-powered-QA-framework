@@ -14,8 +14,8 @@ $game = (Resolve-Path "$example/../../../kawaii-power-little-adventure").Path
 # player-skill hooks, trial parameter gameplay_agent, move rate from distance_walked) needs cd5f411 or later; Hell
 # (HellPolicyMapping, which the trial now references for every level) needs 980d379 (hell-pcg-training) or later;
 # the Caves (CavesPolicyMapping and LavaSplashes, which the trial references for every level) need 8240ed9
-# (final-demo) or later.
-$revision = '8240ed900277c01886406273b497a6ac817cdc4c'
+# (final-demo) or later. The unified 19-output Caves mapping includes optional entrance guards.
+$revision = '37e72a59d0dbf447a974892342d5f8cb04521c1f'
 if ($CavesGuards) {
     if ($Level -ne 'Caves') { throw '-CavesGuards requires -Level Caves' }
     $revision = '4ddefe12acae36c67d44a047005a1e201e3f0d07'
@@ -56,13 +56,16 @@ try {
     $qa = Join-Path $assets 'PCGDungeon/Scripts/QA'
     Copy-Item -LiteralPath "$PSScriptRoot/CatacombsTrial.cs" -Destination "$assets/Trials"
     if ($CavesGuards) {
-        # Overlay the Caves contract from the sibling game when using the pinned base.
+        # Reproduce the retired nine-output experiment without copying live sibling files.
         if (!$GameRevision) {
-            foreach ($file in 'Generation/CaveParameters.cs', 'Generation/Generator.Caves.cs', 'Generation/CaveLayout.cs',
-                     'Policy/CavePolicyMapping.cs', 'Policy/PcgPolicyRunner.cs') {
-                Copy-Item -LiteralPath "$game/Assets/PCGDungeon/Scripts/$file" -Destination "$assets/PCGDungeon/Scripts/$file" -Force
-            }
-            Copy-Item -LiteralPath "$game/Assets/PCGDungeon/Settings/CavesSettings.asset" -Destination "$assets/PCGDungeon/Settings" -Force
+            $overlay = "$project/guards.tar"
+            $files = @('Generation/CaveParameters.cs', 'Generation/Generator.Caves.cs', 'Generation/CaveLayout.cs',
+                       'Policy/CavePolicyMapping.cs', 'Policy/PcgPolicyRunner.cs') | ForEach-Object { "Assets/PCGDungeon/Scripts/$_" }
+            git -c "safe.directory=$($game.Replace('\','/'))" -C $game archive "--output=$overlay" 0b61eb3 -- $files Assets/PCGDungeon/Settings/CavesSettings.asset
+            if ($LASTEXITCODE) { throw 'Cannot archive the legacy Caves overlays' }
+            tar.exe -xf $overlay -C $project
+            if ($LASTEXITCODE) { throw 'Cannot unpack the legacy Caves overlays' }
+            Remove-Item -LiteralPath $overlay
         }
         $trial = "$assets/Trials/CatacombsTrial.cs"
         [IO.File]::WriteAllText($trial, "#define CAVES_GUARDS`n" + [IO.File]::ReadAllText($trial), $utf8)

@@ -22,7 +22,7 @@ namespace Kcccr.QaFramework
 
         private QaTrialAssignment assignment;
         private Worker worker;
-        private float decisionElapsed;
+        private QaDecisionClock clock;
         private string unitId;
         private string attemptId;
         private bool attemptActive;
@@ -96,7 +96,7 @@ namespace Kcccr.QaFramework
 
             this.unitId = unitId;
             attemptId = Guid.NewGuid().ToString("N");
-            decisionElapsed = 0f;
+            clock = default;
             attemptActive = true;
             try
             {
@@ -197,10 +197,7 @@ namespace Kcccr.QaFramework
         {
             if (!IsReady || !attemptActive || finishing || failed)
                 return;
-            decisionElapsed += Time.fixedDeltaTime;
-            if (decisionElapsed + 0.000001f < decisionInterval)
-                return;
-            decisionElapsed %= decisionInterval;
+            if (!clock.Tick(Time.fixedDeltaTime, decisionInterval)) return;
             string decidingAttempt = attemptId;
             try
             {
